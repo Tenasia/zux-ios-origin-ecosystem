@@ -4,6 +4,7 @@
 //        | drop <files…> | drop --text "…" | drop --url …
 //        | pair also takes --mac-id ID
 //        | stream <file>|--tone HZ [--loss PCT] [--jitter MS] [--seconds N] [--send-log PATH]
+//        | screen [--fps 30|60] [--size WxH] [--seconds N] [--codec h264] [--corrupt-at N]   (synthetic video, no real screen)
 //        | listen [--record PATH] [--mute]   (receives the Mac's audio; advertises audio_rx)
 import AVFoundation
 import CryptoKit
@@ -21,7 +22,7 @@ func option(_ flag: String) -> String? {
     return args[i + 1]
 }
 let name = option("--name") ?? "sim"
-let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url", "--mac-id", "--loss", "--jitter", "--tone", "--send-log", "--record"]
+let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url", "--mac-id", "--loss", "--jitter", "--tone", "--send-log", "--record", "--fps", "--size", "--codec", "--corrupt-at"]
 /// Non-flag arguments (the command first, then its operands), skipping the values of flags that take one.
 let operands: [String] = {
     var out: [String] = [], skip = false
@@ -38,7 +39,7 @@ let identity: Identity
 do { identity = try FileIdentityStore(directory: simDirectory).loadOrCreate() } catch { die("identity: \(error)") }
 let deviceID = loadOrCreateDeviceID(key: "orbit.sim.\(name).id")
 let store = PairedStore(url: simDirectory.appending(path: "paired.json"))
-let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: .phone, v: OrbitKit.protocolVersion, caps: command == "listen" ? ["audio_rx", "file"] : ["audio_tx", "file"])
+let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: .phone, v: OrbitKit.protocolVersion, caps: command == "listen" ? ["audio_rx", "file"] : command == "screen" ? ["screen_tx", "file"] : ["audio_tx", "file"])
 
 /// Test delegate for the receiving side: answers every offer with `policy` and logs what happens.
 @MainActor final class SimDelegate: TransferDelegate {
@@ -63,6 +64,8 @@ receiver.delegate = simDelegate
 
 /// `audio_*` replies from the Mac, for `stream`.
 let (audioMessages, audioContinuation) = AsyncStream<Message>.makeStream()
+/// `screen_*` and `keyframe_req` messages from the Mac, for `screen`.
+let (screenMessages, screenContinuation) = AsyncStream<Message>.makeStream()
 
 /// Connects to the paired Mac, waits until it answers with its hello, then keeps routing file messages in the background.
 @MainActor func goOnline() async -> (conn: PeerConnection, host: PairedDevice) {
@@ -79,6 +82,7 @@ let (audioMessages, audioContinuation) = AsyncStream<Message>.makeStream()
                         switch e {
                         case .message(let m) where m.isFileMessage: receiver.handle(m, peerID: host.id, via: conn); sender.handle(m)
                         case .message(let m) where m.isAudioMessage: audioContinuation.yield(m)
+                        case .message(let m) where m.isScreenMessage: screenContinuation.yield(m)
                         case .message(.unpair): log("host unpaired us"); try? store.remove(id: host.id); exit(0)
                         case .closed(let reason): die("connection closed: \(reason)")
                         default: break
@@ -315,6 +319,76 @@ case "stream":
     conn.send(.audioStop(sid: sid))
     try? await Task.sleep(for: .milliseconds(200))
     log("DONE: \(sent) packets sent, \(dropped) dropped on purpose, over \(String(format: "%.2f", Double(n) * 0.01)) s of audio")
+    exit(0)
+
+case "screen":
+    // Synthetic video (a scrolling gradient, a bouncing box and a frame stamp), H.264 encoded in real time; never the real screen.
+    let fps = Int(option("--fps") ?? "30") ?? 30
+    let dims = (option("--size") ?? "1280x800").split(separator: "x").compactMap { Int($0) }
+    guard dims.count == 2 else { die("--size must look like 1280x800") }
+    let (width, height) = (dims[0], dims[1])
+    let limit = option("--seconds").flatMap(Double.init) ?? 10
+    let corruptAt = option("--corrupt-at").flatMap(Int.init)
+    guard (option("--codec") ?? "h264") == "h264" else { die("only --codec h264 is implemented") }
+    let (conn, host) = await goOnline()
+    guard let macHost = conn.remoteHost else { die("unknown Mac address") }
+    let sid = UUID().uuidString.lowercased()
+    conn.send(.screenOffer(sid: sid, codec: "h264", w: width, h: height, fps: fps))
+    log("offered \(width)x\(height) @\(fps) h264 to \(host.name); waiting for the answer")
+    var port = 0
+    for await m in screenMessages {
+        if case .screenAccept(let s, let p) = m, s == sid { port = p; break }
+        if case .screenStop = m { die("Mac refused the screen (accept screen off for this device, or a bad offer)") }
+        if case .error(let c, let msg) = m { log("Mac error: \(c) \(msg)") }
+    }
+    log("ACCEPTED: port \(port) on \(macHost)")
+    let writer: ScreenStreamWriter
+    do { writer = try ScreenStreamWriter(host: macHost, port: UInt16(port), identity: identity, pinnedHex: host.fingerprint); try await writer.start() } catch { die("cannot connect to the Mac's screen listener: \(error)") }
+    let (frames, framesCont) = AsyncStream<ScreenFrame>.makeStream()
+    let encoder: ScreenEncoder
+    do { encoder = try ScreenEncoder(width: width, height: height, fps: fps) { framesCont.yield($0) } } catch { die("encoder: \(error)") }
+    Task { // the Mac's requests and its stop
+        for await m in screenMessages {
+            switch m {
+            case .keyframeReq(let s) where s == sid: log("keyframe_req received; next frame is a keyframe"); encoder.requestKeyframe()
+            case .screenStop(let s) where s == sid: log("Mac stopped the screen stream (screen_stop received)"); exit(0)
+            default: break
+            }
+        }
+    }
+    let writing = Task { () -> (sent: Int, keys: Int) in
+        var sent = 0, keys = 0, deltas = 0
+        for await f in frames {
+            var f = f
+            if f.type == .keyframe { keys += 1 }
+            if f.type == .frame {
+                deltas += 1
+                if deltas == corruptAt { // garbage that still frames correctly: a valid start code and NAL header, random slice data
+                    f.payload = Data([0, 0, 0, 1, 0x41] + (0..<max(32, f.payload.count)).map { _ in UInt8.random(in: 0...255) })
+                    log("CORRUPTED delta frame #\(deltas) (pts \(f.ptsUs) us)")
+                }
+            }
+            do { try await writer.send(f); if f.type != .config { sent += 1 } } catch { log("write failed: \(error)"); exit(1) }
+        }
+        return (sent, keys)
+    }
+    let synth = SyntheticScreen(width: width, height: height)
+    let startedAt = ContinuousClock.now
+    var n = 0
+    log("streaming synthetic frames for \(Int(limit)) s")
+    while Double(n) / Double(fps) < limit {
+        try? await Task.sleep(until: startedAt + .microseconds(n * 1_000_000 / fps), clock: .continuous)
+        guard let pb = synth.makeFrame(number: UInt32(n), sendMs: FrameStamp.nowMs()) else { die("cannot allocate a frame") }
+        encoder.encode(pb, ptsUs: UInt64(n * 1_000_000 / fps))
+        n += 1
+    }
+    encoder.finish()
+    framesCont.finish()
+    let (sent, keys) = await writing.value
+    conn.send(.screenStop(sid: sid))
+    try? await Task.sleep(for: .milliseconds(300))
+    writer.close()
+    log("DONE: \(n) frames generated, \(sent) frames sent (\(keys) keyframes) in \(String(format: "%.2f", Double((ContinuousClock.now - startedAt).components.seconds) + Double((ContinuousClock.now - startedAt).components.attoseconds) / 1e18)) s")
     exit(0)
 
 case "receive":
