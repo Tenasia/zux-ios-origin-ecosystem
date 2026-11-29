@@ -23,6 +23,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         updater = Updater(applicationContext)
         updater.checkIfDue()
+        com.tenasia.orbit.service.OrbitService.start(this)
         val kind = if (resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "phone"
         setContent {
             Column(

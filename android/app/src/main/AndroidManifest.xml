@@ -2,8 +2,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Also satisfies the connectedDevice foreground-service prerequisite (a normal, install-time permission). -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- No ACCESS_LOCAL_NETWORK / NEARBY_WIFI_DEVICES: at targetSdk 36 local-network access is implicit with INTERNET
+         (Android 17 enforces the new permission only for apps targeting 37). Add ACCESS_LOCAL_NETWORK when targetSdk moves to 37. -->
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
+        android:name=".OrbitApp"
         android:label="Orbit"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
@@ -12,6 +25,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- connectedDevice: we hold a long-lived network connection to a paired companion device (the Mac). dataSync times out
+             after ~6 h on API 35+, specialUse needs a store-review justification, and mediaPlayback/mediaProjection do not apply
+             until audio/screen capture exist (A4/A6 add mediaProjection while capturing). Prerequisite: CHANGE_WIFI_MULTICAST_STATE above. -->
+        <service android:name=".service.OrbitService" android:exported="false" android:foregroundServiceType="connectedDevice" />
         <receiver android:name=".update.InstallResultReceiver" android:exported="false" />
     </application>
 </manifest>
