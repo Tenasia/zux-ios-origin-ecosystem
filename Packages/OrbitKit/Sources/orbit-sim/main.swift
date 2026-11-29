@@ -1,5 +1,6 @@
 // orbit-sim: a fake Orbit peer (phone-like) for testing the Mac app without the Android app.
 // Usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect
+//        | send [--as-name N] <files…> | receive --dir <dir> [--policy accept|decline]
 import Foundation
 import Network
 import OrbitKit
@@ -14,9 +15,17 @@ func option(_ flag: String) -> String? {
     return args[i + 1]
 }
 let name = option("--name") ?? "sim"
-guard let command = args.first(where: { !$0.hasPrefix("--") && $0 != name && $0 != option("--code") }) else {
-    die("usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect")
+let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name"]
+/// Non-flag arguments (the command first, then its operands), skipping the values of flags that take one.
+let operands: [String] = {
+    var out: [String] = [], skip = false
+    for a in args { if skip { skip = false } else if valueFlags.contains(a) { skip = true } else if !a.hasPrefix("--") { out.append(a) } }
+    return out
+}()
+guard let command = operands.first else {
+    die("usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect | send <files…> | receive --dir <dir>")
 }
+let fileArguments = operands.dropFirst().map { URL(filePath: $0) }
 
 let simDirectory = URL.homeDirectory.appending(path: ".orbit-sim/\(name)")
 let identity: Identity
@@ -24,6 +33,56 @@ do { identity = try FileIdentityStore(directory: simDirectory).loadOrCreate() } 
 let deviceID = loadOrCreateDeviceID(key: "orbit.sim.\(name).id")
 let store = PairedStore(url: simDirectory.appending(path: "paired.json"))
 let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: .phone, v: OrbitKit.protocolVersion, caps: [])
+
+/// Test delegate for the receiving side: answers every offer with `policy` and logs what happens.
+@MainActor final class SimDelegate: TransferDelegate {
+    let policy: DropDecision
+    init(policy: DropDecision) { self.policy = policy }
+    func decide(_ drop: IncomingDrop) async -> DropDecision {
+        log("offer from \(drop.peerName): \(drop.items.map { "\($0.name) (\($0.size) B)" }.joined(separator: ", ")) -> \(policy)")
+        return policy
+    }
+    func transferBegan(_ transfer: Transfer) { log("receiving \(transfer.title)") }
+    func transferEnded(_ transfer: Transfer, _ outcome: TransferOutcome) {
+        for f in outcome.files { log(f.ok ? "RECEIVED \(f.name) -> \(f.url?.path ?? "?")" : "FAILED \(f.name): \(f.error ?? "?")") }
+        if outcome.declined { log("declined \(transfer.title)") }
+    }
+}
+
+let receiveDirectory = option("--dir").map { URL(filePath: ($0 as NSString).expandingTildeInPath) } ?? simDirectory.appending(path: "received")
+let simDelegate = SimDelegate(policy: option("--policy") == "decline" ? .decline : .accept)
+let sender = FileSender(identity: identity, store: store)
+let receiver = FileReceiver(identity: identity, store: store, destination: { receiveDirectory })
+receiver.delegate = simDelegate
+
+/// Connects to the paired Mac, waits until it answers with its hello, then keeps routing file messages in the background.
+@MainActor func goOnline() async -> (conn: PeerConnection, host: PairedDevice) {
+    guard let host = store.devices.first else { die("not paired; run `orbit-sim --name \(name) pair --code ...` first") }
+    while true {
+        guard let peer = await findPeer(timeout: 10, where: { $0.id == host.id }) else { log("\(host.name) not found, retrying"); continue }
+        let conn = open(peer) { $0.hex == host.fingerprint }
+        for await event in conn.events {
+            switch event {
+            case .message(.hello):
+                log("ONLINE: \(host.name) accepted us")
+                Task {
+                    for await e in conn.events {
+                        switch e {
+                        case .message(let m) where m.isFileMessage: receiver.handle(m, peerID: host.id, via: conn); sender.handle(m)
+                        case .message(.unpair): log("host unpaired us"); try? store.remove(id: host.id); exit(0)
+                        case .closed(let reason): die("connection closed: \(reason)")
+                        default: break
+                        }
+                    }
+                }
+                return (conn, host)
+            case .closed(let reason): log("closed before hello: \(reason)")
+            default: break
+            }
+        }
+        try? await Task.sleep(for: .seconds(1))
+    }
+}
 
 /// First peer matching `predicate` within `timeout` seconds, else nil. Also reports browse errors.
 func findPeer(timeout: Double, where predicate: @escaping @Sendable (DiscoveredPeer) -> Bool) async -> DiscoveredPeer? {
@@ -112,6 +171,22 @@ case "connect":
         }
         try? await Task.sleep(for: .seconds(1))
     }
+
+case "send":
+    guard !fileArguments.isEmpty else { die("send needs at least one file") }
+    let (conn, host) = await goOnline()
+    let bytes = fileArguments.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    let started = Date()
+    let outcome = await sender.send(fileArguments, to: host.id, via: conn, progress: Progress(totalUnitCount: 0), nameOverride: option("--as-name"))
+    let seconds = Date().timeIntervalSince(started)
+    for f in outcome.files { log(f.ok ? "SENT \(f.name)" : "FAILED \(f.name): \(f.error ?? "?")") }
+    log("\(outcome.ok ? "OK" : "FAILED"): \(bytes) bytes in \(String(format: "%.2f", seconds)) s = \(String(format: "%.1f", Double(bytes) / 1e6 / max(seconds, 0.001))) MB/s")
+    exit(outcome.ok ? 0 : 1)
+
+case "receive":
+    _ = await goOnline()
+    log("receiving into \(receiveDirectory.path), policy \(simDelegate.policy)")
+    while true { try? await Task.sleep(for: .seconds(3600)) }
 
 default:
     die("unknown command \(command)")

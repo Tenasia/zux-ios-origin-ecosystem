@@ -22,7 +22,9 @@ import Network
 
     /// Sends the files one after another. `progress` is the overall progress (total set here; one child per file);
     /// cancelling the calling task or `progress` aborts the transfer, and the receiver deletes its partial file.
-    public func send(_ urls: [URL], to peerID: String, via conn: PeerConnection, progress: Progress) async -> TransferOutcome {
+    /// `nameOverride` announces a different file name (for testing receivers against hostile names).
+    public func send(_ urls: [URL], to peerID: String, via conn: PeerConnection, progress: Progress,
+                     nameOverride: String? = nil) async -> TransferOutcome {
         guard let peer = store.device(id: peerID), let pinned = Data(hex: peer.fingerprint) else { return TransferOutcome(error: "not paired") }
         var plan: [(url: URL, size: Int)] = []
         for url in urls {
@@ -35,13 +37,13 @@ import Network
         for (url, size) in plan {
             if Task.isCancelled { outcome.files.append(FileResult(fid: "", name: url.lastPathComponent, ok: false, error: "cancelled")); continue }
             let child = Progress(totalUnitCount: Int64(size), parent: progress, pendingUnitCount: Int64(size))
-            outcome.files.append(await sendOne(url, size: size, progress: child, pinned: pinned, via: conn))
+            outcome.files.append(await sendOne(url, name: nameOverride ?? url.lastPathComponent, size: size, progress: child, pinned: pinned, via: conn))
         }
         return outcome
     }
 
-    private func sendOne(_ url: URL, size: Int, progress: Progress, pinned: Data, via conn: PeerConnection) async -> FileResult {
-        let fid = UUID().uuidString.lowercased(), name = url.lastPathComponent
+    private func sendOne(_ url: URL, name: String, size: Int, progress: Progress, pinned: Data, via conn: PeerConnection) async -> FileResult {
+        let fid = UUID().uuidString.lowercased()
         func fail(_ why: String) -> FileResult { FileResult(fid: fid, name: name, ok: false, error: Task.isCancelled ? "cancelled" : why) }
         let sha: String
         do { sha = try await FileHasher.sha256(of: url) } catch { return fail("\(error)") }

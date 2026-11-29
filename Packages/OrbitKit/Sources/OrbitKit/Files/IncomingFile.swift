@@ -25,7 +25,7 @@ final class IncomingFile {
     private(set) var received = 0
 
     init(directory: URL, name: String, size: Int, sha256: String) throws {
-        self.directory = directory.standardizedFileURL; self.name = name; self.size = size; expectedSHA = sha256.lowercased()
+        self.directory = directory; self.name = name; self.size = size; expectedSHA = sha256.lowercased()
         do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) } catch { throw TransferError.io("\(error)") }
         partURL = self.directory.appending(path: ".\(UUID().uuidString).orbitpart")
         guard FileManager.default.createFile(atPath: partURL.path, contents: nil) else { throw TransferError.io("cannot write in \(directory.path)") }
@@ -47,7 +47,9 @@ final class IncomingFile {
         let base = FileName.sanitize(name)
         for i in 0..<10_000 {
             let dest = directory.appending(path: FileName.numbered(base, i))
-            guard dest.deletingLastPathComponent().standardizedFileURL.path == directory.path else { throw TransferError.io("path escapes destination") }
+            guard dest.deletingLastPathComponent().resolvingSymlinksInPath().path == directory.resolvingSymlinksInPath().path else {
+                throw TransferError.io("path escapes destination")
+            }
             // RENAME_EXCL: atomic "move unless the name exists", so concurrent transfers never overwrite each other.
             if renamex_np(partURL.path, dest.path, UInt32(RENAME_EXCL)) == 0 { return dest }
             if errno != EEXIST { throw TransferError.io(String(cString: strerror(errno))) }

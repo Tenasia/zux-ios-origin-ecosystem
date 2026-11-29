@@ -54,6 +54,14 @@ func names(_ d: URL) -> [String] { ((try? FileManager.default.contentsOfDirector
         #expect(try Data(contentsOf: urls[0]) == data)
     }
 
+    @Test func createsMissingDestinationFolderBehindSymlinks() throws {
+        let root = URL(filePath: "/private/tmp/orbit-test-\(UUID().uuidString)"); defer { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appending(path: "Downloads/Orbit") // does not exist yet; /private/tmp is reached through the /tmp symlink
+        let f = try IncomingFile(directory: dir, name: "a.txt", size: data.count, sha256: sha(data))
+        try f.write(data)
+        #expect(try f.finish().deletingLastPathComponent().resolvingSymlinksInPath().path == dir.resolvingSymlinksInPath().path)
+    }
+
     @Test func hashMismatchLeavesNoFinalFile() throws {
         let dir = tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let f = try IncomingFile(directory: dir, name: "x", size: data.count, sha256: sha(Data("other".utf8)))
