@@ -12,7 +12,7 @@ final class AppModel {
 
     init() {
         do {
-            let identity = try KeychainIdentityStore(label: "com.tenasia.orbit.identity").loadOrCreate()
+            let identity = try FileIdentityStore(directory: FileIdentityStore.appDirectory).loadOrCreate()
             let hub = DeviceHub(identity: identity, deviceID: loadOrCreateDeviceID(),
                                 deviceName: Host.current().localizedName ?? "Mac")
             self.hub = hub

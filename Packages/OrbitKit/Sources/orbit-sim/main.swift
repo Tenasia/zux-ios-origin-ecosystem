@@ -18,10 +18,11 @@ guard let command = args.first(where: { !$0.hasPrefix("--") && $0 != name && $0 
     die("usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect")
 }
 
+let simDirectory = URL.homeDirectory.appending(path: ".orbit-sim/\(name)")
 let identity: Identity
-do { identity = try KeychainIdentityStore(label: "com.tenasia.orbit.sim.\(name)").loadOrCreate() } catch { die("identity: \(error)") }
+do { identity = try FileIdentityStore(directory: simDirectory).loadOrCreate() } catch { die("identity: \(error)") }
 let deviceID = loadOrCreateDeviceID(key: "orbit.sim.\(name).id")
-let store = PairedStore(url: URL.homeDirectory.appending(path: ".orbit-sim/\(name)/paired.json"))
+let store = PairedStore(url: simDirectory.appending(path: "paired.json"))
 let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: .phone, v: OrbitKit.protocolVersion, caps: [])
 
 /// First peer matching `predicate` within `timeout` seconds, else nil. Also reports browse errors.

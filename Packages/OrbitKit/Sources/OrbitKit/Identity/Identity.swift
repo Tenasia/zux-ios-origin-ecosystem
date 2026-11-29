@@ -17,66 +17,85 @@ public struct Identity: @unchecked Sendable { // SecIdentity is an immutable, th
 
     public init(secIdentity: SecIdentity) throws {
         var cert: SecCertificate?
-        guard SecIdentityCopyCertificate(secIdentity, &cert) == errSecSuccess, let cert else { throw IdentityError.keychain(errSecInternalError) }
+        guard SecIdentityCopyCertificate(secIdentity, &cert) == errSecSuccess, let cert else { throw IdentityError.pkcs12(errSecInternalError) }
         self.secIdentity = secIdentity
         self.fingerprint = Data(SHA256.hash(data: SecCertificateCopyData(cert) as Data))
     }
 }
 
-public enum IdentityError: Error { case keychain(OSStatus), certificate(String) }
+public enum IdentityError: Error { case pkcs12(OSStatus), certificate(String), openssl(String) }
 
 public protocol IdentityStore: Sendable {
     func loadOrCreate() throws -> Identity
 }
 
-/// Stores the key and certificate in the file-based (login) keychain under `label`.
-/// The data-protection keychain would need a keychain-access-groups entitlement, which needs a Team ID.
-public struct KeychainIdentityStore: IdentityStore {
-    public let label: String
-    public init(label: String) { self.label = label }
+/// Keeps the identity as a PKCS#12 file (`identity.p12` + `identity.p12.pw`) in `directory` and imports it in memory only.
+/// Nothing touches the keychain, so there are no keychain-ACL prompts across rebuilds, sim runs or Sparkle updates.
+// shortcut: key protection is file permissions only (same as ~/.ssh); move into the keychain if Orbit ever gets a Team ID
+public struct FileIdentityStore: IdentityStore {
+    public let directory: URL
+    public init(directory: URL) { self.directory = directory }
+
+    public static var appDirectory: URL { URL.applicationSupportDirectory.appending(path: "Orbit") }
+
+    private var p12URL: URL { directory.appending(path: "identity.p12") }
+    private var passwordURL: URL { directory.appending(path: "identity.p12.pw") }
 
     public func loadOrCreate() throws -> Identity {
-        if let found = try find() { return try Identity(secIdentity: found) }
-        try create()
-        guard let found = try find() else { throw IdentityError.keychain(errSecItemNotFound) }
-        return try Identity(secIdentity: found)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: p12URL.path) || !fm.fileExists(atPath: passwordURL.path) { try create() }
+        return try load()
     }
 
-    /// Removes the key and certificate (used by tests and by anything that needs to reset the identity).
-    public func delete() {
-        for cls in [kSecClassKey, kSecClassCertificate] {
-            SecItemDelete([kSecClass: cls, kSecAttrLabel: label, kSecMatchLimit: kSecMatchLimitAll] as CFDictionary)
+    private func load() throws -> Identity {
+        let password = String(decoding: try Data(contentsOf: passwordURL), as: UTF8.self)
+        var items: CFArray?
+        let status = SecPKCS12Import(try Data(contentsOf: p12URL) as CFData,
+                                     [kSecImportExportPassphrase: password, kSecImportToMemoryOnly: true] as CFDictionary, &items)
+        guard status == errSecSuccess else { throw IdentityError.pkcs12(status) }
+        guard let first = (items as? [[String: Any]])?.first, let identity = first[kSecImportItemIdentity as String] else {
+            throw IdentityError.certificate("p12 contains no identity")
         }
-    }
-
-    // Query the certificate by label and derive the identity: kSecAttrLabel is not honoured for kSecClassIdentity queries.
-    private func find() throws -> SecIdentity? {
-        var out: CFTypeRef?
-        let status = SecItemCopyMatching([kSecClass: kSecClassCertificate, kSecAttrLabel: label,
-                                          kSecReturnRef: true, kSecMatchLimit: kSecMatchLimitOne] as CFDictionary, &out)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let out else { throw IdentityError.keychain(status) }
-        var identity: SecIdentity?
-        let s = SecIdentityCreateWithCertificate(nil, out as! SecCertificate, &identity) // out is a SecCertificate for this class
-        if s == errSecItemNotFound { return nil }
-        guard s == errSecSuccess, let identity else { throw IdentityError.keychain(s) }
-        return identity
+        return try Identity(secIdentity: identity as! SecIdentity) // the import item is a SecIdentity by contract
     }
 
     private func create() throws {
-        // File-based keychain items need an explicit keychain; the default target for SecItemAdd/SecKeyCreateRandomKey without
-        // entitlements is the data-protection keychain, which fails with errSecMissingEntitlement (-34018).
-        var keychain: SecKeychain?
-        guard SecKeychainCopyDefault(&keychain) == errSecSuccess, let keychain else { throw IdentityError.keychain(errSecNoDefaultKeychain) }
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let key = P256.Signing.PrivateKey()
+        let der = try Self.selfSignedCertificateDER(key: Certificate.PrivateKey(key), commonName: "Orbit \(UUID().uuidString)")
 
-        var error: Unmanaged<CFError>?
-        guard let secKey = SecKeyCreateRandomKey([kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256,
-                                                  kSecAttrIsPermanent: true, kSecAttrLabel: label, kSecUseKeychain: keychain] as CFDictionary,
-                                                 &error) else { throw IdentityError.certificate("SecKeyCreateRandomKey: \(error!.takeRetainedValue())") }
-        let der = try Self.selfSignedCertificateDER(key: Certificate.PrivateKey(secKey), commonName: label)
-        guard let cert = SecCertificateCreateWithData(nil, der as CFData) else { delete(); throw IdentityError.certificate("SecCertificateCreateWithData") }
-        let status = SecItemAdd([kSecClass: kSecClassCertificate, kSecValueRef: cert, kSecAttrLabel: label, kSecUseKeychain: keychain] as CFDictionary, nil)
-        guard status == errSecSuccess else { delete(); throw IdentityError.keychain(status) }
+        let tmp = fm.temporaryDirectory.appending(path: "orbit-id-\(UUID().uuidString)")
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: tmp) }
+        let keyPEM = tmp.appending(path: "key.pem"), certPEM = tmp.appending(path: "cert.pem")
+        try Self.write(Data(key.pemRepresentation.utf8), to: keyPEM)
+        let b64 = der.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        try Self.write(Data("-----BEGIN CERTIFICATE-----\n\(b64)\n-----END CERTIFICATE-----\n".utf8), to: certPEM)
+
+        let password = Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
+        let out = tmp.appending(path: "identity.p12")
+        let openssl = Process()
+        openssl.executableURL = URL(filePath: "/usr/bin/openssl")
+        openssl.arguments = ["pkcs12", "-export", "-inkey", keyPEM.path, "-in", certPEM.path, "-name", "Orbit",
+                             "-passout", "pass:\(password)", "-out", out.path]
+        let stderr = Pipe()
+        openssl.standardError = stderr
+        try openssl.run()
+        openssl.waitUntilExit()
+        guard openssl.terminationStatus == 0 else {
+            throw IdentityError.openssl(String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+        }
+        try Self.write(Data(contentsOf: out), to: p12URL)
+        try Self.write(Data(password.utf8), to: passwordURL)
+    }
+
+    /// Writes with mode 0600 from the start (no window where the file is world-readable).
+    private static func write(_ data: Data, to url: URL) throws {
+        try? FileManager.default.removeItem(at: url)
+        guard FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw IdentityError.certificate("cannot write \(url.path)")
+        }
     }
 
     static func selfSignedCertificateDER(key privateKey: Certificate.PrivateKey, commonName: String) throws -> Data {

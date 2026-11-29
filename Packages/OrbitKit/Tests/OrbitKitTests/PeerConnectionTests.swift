@@ -19,9 +19,11 @@ func isHello(_ e: PeerConnection.Event) -> Bool { if case .message(.hello) = e {
 func isReady(_ e: PeerConnection.Event) -> Bool { if case .ready = e { return true }; return false }
 func isClosed(_ e: PeerConnection.Event) -> Bool { if case .closed = e { return true }; return false }
 
-func testIdentity() throws -> (Identity, KeychainIdentityStore) {
-    let store = KeychainIdentityStore(label: "com.tenasia.orbit.test.\(UUID().uuidString)")
-    return (try store.loadOrCreate(), store)
+/// Returns an identity plus a cleanup object (kept so call sites can `defer { cleanup.delete() }`).
+struct TestIdentityCleanup { let dir: URL; func delete() { try? FileManager.default.removeItem(at: dir) } }
+func testIdentity() throws -> (Identity, TestIdentityCleanup) {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "orbit-test-\(UUID().uuidString)")
+    return (try FileIdentityStore(directory: dir).loadOrCreate(), TestIdentityCleanup(dir: dir))
 }
 
 func helloMessage(_ name: String) -> Message { .hello(id: name, name: name, kind: .mac, v: 1, caps: []) }
