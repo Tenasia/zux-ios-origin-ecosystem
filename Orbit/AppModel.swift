@@ -166,6 +166,33 @@ final class AppModel: TransferDelegate {
         let row = active.first { $0.id == transfer.id }
             ?? ActiveTransfer(id: transfer.id, title: transfer.title, peerName: transfer.peerName, direction: transfer.direction, progress: transfer.progress)
         finish(row, outcome)
+        if outcome.decision?.accepted == true { apply(outcome, from: row) }
+    }
+
+    /// Effects of an accepted drop. Links open only after an explicit Accept (never auto-accept), and only http/https.
+    private func apply(_ outcome: TransferOutcome, from row: ActiveTransfer) {
+        let arrived = outcome.files.filter(\.ok)
+        if let text = outcome.text {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            dropLog.notice("text from \(row.peerName, privacy: .public) copied to the clipboard (\(text.count) characters)")
+            notifier.postReceived(title: "Text from \(row.peerName) copied", body: String(text.prefix(140)), revealing: nil)
+        }
+        if let link = outcome.url {
+            if outcome.decision == .autoAccept {
+                dropLog.notice("link from \(row.peerName, privacy: .public) not opened (auto-accepted): \(link, privacy: .public)")
+                notifier.postReceived(title: "Link from \(row.peerName)", body: link, revealing: nil)
+            } else if let url = DropSession.safeURL(link) {
+                NSWorkspace.shared.open(url)
+                dropLog.notice("opened URL \(url.absoluteString, privacy: .public)")
+            } else {
+                dropLog.error("refused to open URL \(link, privacy: .public)")
+            }
+        }
+        if !arrived.isEmpty {
+            notifier.postReceived(title: "Received \(row.title) from \(row.peerName)", body: arrived.map(\.name).joined(separator: ", "), revealing: arrived[0].url?.path)
+            if outcome.decision == .acceptAndOpen { arrived.compactMap(\.url).forEach { NSWorkspace.shared.open($0) } }
+        }
     }
 
     private func finish(_ row: ActiveTransfer, _ outcome: TransferOutcome) {
