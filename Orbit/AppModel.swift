@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import os
+import UserNotifications
 import notify
 import OrbitKit
 
@@ -34,8 +35,17 @@ final class AppModel: TransferDelegate {
     /// Files dropped on the general drop zone while several devices are online: waiting for the user to pick one.
     private(set) var pendingURLs: [URL] = []
     private(set) var notice: String?
+    private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
     @ObservationIgnored private var servicesProvider: ServicesProvider?
     @ObservationIgnored private let notifier = Notifier()
+    private static let onboardingKey = "orbit.onboardingShown"
+    /// A debug run with `--data-dir` keeps this flag out of the installed app's preferences (same bundle id).
+    private let defaults: UserDefaults = {
+        #if DEBUG
+        if CommandLine.arguments.contains(where: { $0.hasPrefix("--data-dir=") }), let d = UserDefaults(suiteName: "com.tenasia.orbit.debug") { return d }
+        #endif
+        return .standard
+    }()
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "app")
     private let dropLog = Logger(subsystem: "com.tenasia.orbit", category: "drop")
 
@@ -69,6 +79,16 @@ final class AppModel: TransferDelegate {
         #if DEBUG
         setUpAudioDebug(hub)
         #endif
+        Task { @MainActor in
+            if !defaults.bool(forKey: Self.onboardingKey) {
+                defaults.set(true, forKey: Self.onboardingKey)
+                #if DEBUG
+                if !CommandLine.arguments.contains("--no-onboarding") { showOnboarding() }
+                #else
+                showOnboarding()
+                #endif
+            }
+        }
         Task {
             await hub.start()
             #if DEBUG
@@ -76,6 +96,12 @@ final class AppModel: TransferDelegate {
             if let path = Self.debugArgument("--send-to-first=") { await sendToFirst(path) }
             #endif
         }
+    }
+
+    var localNetworkDenied: Bool { hub?.localNetworkDenied ?? false }
+    func showOnboarding() { OnboardingWindow.show(model: self) }
+    func refreshPermissions() async {
+        notificationStatus = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
     var paired: [PairedDevice] { hub?.paired ?? [] }

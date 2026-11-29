@@ -73,15 +73,15 @@ final class OnceBox<T: Sendable>: @unchecked Sendable { // `cont` is guarded by 
 /// Browses for `_orbit._tcp` peers and publishes the current set (own advertisement excluded by `id`).
 public final class Browser: @unchecked Sendable { // NWBrowser is thread-safe
     public let peers: AsyncStream<[DiscoveredPeer]>
-    /// Browse failures (including Local Network permission denial), as text.
-    public let errors: AsyncStream<String>
+    /// Browse failures (including Local Network permission denial; see `LocalNetwork.isPolicyDenied`).
+    public let errors: AsyncStream<NWError>
     private let browser: NWBrowser
     private let queue = DispatchQueue(label: "orbit.browser")
 
     public init(ignoringID ownID: String?) {
         browser = NWBrowser(for: .bonjourWithTXTRecord(type: orbitServiceType, domain: nil), using: .tcp)
         let (peerStream, peerCont) = AsyncStream<[DiscoveredPeer]>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let (errStream, errCont) = AsyncStream<String>.makeStream()
+        let (errStream, errCont) = AsyncStream<NWError>.makeStream()
         peers = peerStream; errors = errStream
         browser.browseResultsChangedHandler = { results, _ in
             let found = results.compactMap { Self.peer(from: $0) }.filter { $0.id != ownID }
@@ -89,7 +89,7 @@ public final class Browser: @unchecked Sendable { // NWBrowser is thread-safe
         }
         browser.stateUpdateHandler = { state in
             switch state {
-            case .failed(let e), .waiting(let e): errCont.yield("\(e)")
+            case .failed(let e), .waiting(let e): errCont.yield(e)
             case .cancelled: peerCont.finish(); errCont.finish()
             default: break
             }

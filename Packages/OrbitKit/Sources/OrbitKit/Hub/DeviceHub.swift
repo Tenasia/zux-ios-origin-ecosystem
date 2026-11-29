@@ -13,6 +13,8 @@ public final class DeviceHub {
     /// Latest discovery/listener failure (for example Local Network permission denied).
     public private(set) var lastError: String?
     public private(set) var port: UInt16?
+    /// Set when discovery or the listener failed with the Local Network policy-denied error (macOS has no query API for this).
+    public private(set) var localNetworkDenied = false
     private var discovered: [DiscoveredPeer] = []
 
     /// Discovered peers that are not paired yet.
@@ -56,13 +58,13 @@ public final class DeviceHub {
             port = try await adv.start()
             log.notice("listening on port \(self.port ?? 0, privacy: .public) as \(self.deviceID, privacy: .public)")
             Task { for await c in adv.connections { self.accept(c) } }
-        } catch { fail("listener: \(error)") }
+        } catch { noteDenial(error); fail("listener: \(error)") }
 
         let b = Browser(ignoringID: deviceID)
         browser = b
         b.start()
         Task { for await peers in b.peers { self.discovered = peers } }
-        Task { for await e in b.errors { self.fail("discovery: \(e)") } }
+        Task { for await e in b.errors { self.noteDenial(e); self.fail("discovery: \(e)") } }
     }
 
     // MARK: Pairing
@@ -211,6 +213,10 @@ public final class DeviceHub {
         connections[id] = conn
         online.insert(id)
         log.notice("online \(id, privacy: .public)")
+    }
+
+    private func noteDenial(_ error: Error) {
+        if let e = error as? NWError, LocalNetwork.isPolicyDenied(e) { localNetworkDenied = true }
     }
 
     private func fail(_ message: String) {
