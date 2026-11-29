@@ -29,6 +29,10 @@ public final class DeviceHub {
     private let store: PairedStore
     public let receiver: FileReceiver
     public let audio: AudioReceiver
+    /// Mac-to-device audio.
+    public let tx: AudioSender
+    /// `hello` caps of each online device.
+    public private(set) var capabilities: [String: [String]] = [:]
     private let sender: FileSender
     private var session = PairingSession()
     private var pairingGeneration = 0
@@ -50,11 +54,13 @@ public final class DeviceHub {
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "hub")
 
     public init(identity: Identity, deviceID: String, deviceName: String, store: PairedStore = PairedStore(),
-                destination: @escaping @Sendable () -> URL = { TransferSettings.destination() }, mixer: AudioMixer = AudioMixer()) {
+                destination: @escaping @Sendable () -> URL = { TransferSettings.destination() }, mixer: AudioMixer = AudioMixer(),
+                capture: @escaping @Sendable () -> any CaptureSource = { SystemAudioTap() }, audioMode: TapMode = .mirror) {
         self.identity = identity; self.deviceID = deviceID; self.deviceName = deviceName; self.store = store
         receiver = FileReceiver(identity: identity, store: store, destination: destination)
         sender = FileSender(identity: identity, store: store)
         audio = AudioReceiver(mixer: mixer, store: store)
+        tx = AudioSender(mode: audioMode, makeSource: capture)
         paired = store.devices
     }
 
@@ -212,11 +218,22 @@ public final class DeviceHub {
         paired = store.devices
     }
 
+    /// Whether the device said `audio_rx` in its hello, so the Mac may send it audio.
+    public func supportsAudioRx(_ id: String) -> Bool { capabilities[id]?.contains("audio_rx") == true }
+
+    /// Starts or stops sending the Mac's audio to an online device that advertises `audio_rx`.
+    public func sendMacAudio(id: String, _ on: Bool) {
+        guard on else { return tx.stop(peerID: id, reason: "turned off", notify: true) }
+        guard let conn = connections[id], supportsAudioRx(id), let peer = store.device(id: id) else { return }
+        tx.start(peerID: id, peerName: peer.name, peerHost: conn.remoteHost, owner: conn) { conn.send($0) }
+    }
+
     public func unpair(id: String) {
         connections[id]?.send(.unpair)
         try? store.remove(id: id)
         paired = store.devices
         audio.teardown(peerID: id, reason: "unpaired", notify: false)
+        tx.stop(peerID: id, reason: "unpaired", notify: false)
         // Give the unpair frame a moment to flush before dropping the connection.
         if let c = connections[id] { Task { try? await Task.sleep(for: .milliseconds(200)); c.cancel() } }
     }
@@ -249,11 +266,12 @@ public final class DeviceHub {
         for await event in conn.events {
             switch event {
             case .ready(let fp): state.peerFP = fp
-            case .message(.hello(let id, let name, let kind, _, _)):
+            case .message(.hello(let id, let name, let kind, _, let caps)):
                 state.peer = (id, name, kind)
+                state.caps = caps
                 if let fp = state.peerFP, let known = store.device(id: id), known.fingerprint == fp.hex {
                     state.authenticatedID = id
-                    markOnline(id, conn)
+                    markOnline(id, conn, caps: state.caps)
                 } else if !session.isActive() {
                     conn.send(.error(code: "not_paired", msg: "device is not paired"))
                     conn.cancel()
@@ -275,7 +293,7 @@ public final class DeviceHub {
                 log.notice("paired with \(peer.name, privacy: .public) (\(peer.id, privacy: .public))")
                 conn.send(.pairProof(mac: PairingProof.mac(code: code, fpMac: identity.fingerprint, fpPeer: fp).hex))
                 state.authenticatedID = peer.id
-                markOnline(peer.id, conn)
+                markOnline(peer.id, conn, caps: state.caps)
             case .message(.unpair):
                 if let id = state.authenticatedID {
                     try? store.remove(id: id)
@@ -285,14 +303,19 @@ public final class DeviceHub {
             case .message(let m) where m.isFileMessage:
                 if let id = state.authenticatedID { receiver.handle(m, peerID: id, via: conn); sender.handle(m) }
             case .message(let m) where m.isAudioMessage:
-                if let id = state.authenticatedID { audio.handle(m, peerID: id, peerHost: conn.remoteHost, owner: conn) { conn.send($0) } }
+                if let id = state.authenticatedID {
+                    let route = m.audioRoute
+                    if route.receiver { audio.handle(m, peerID: id, peerHost: conn.remoteHost, owner: conn) { conn.send($0) } }
+                    if route.sender { tx.handle(m, peerID: id) }
+                }
             case .message(let other):
                 log.debug("unhandled message \(String(describing: other), privacy: .public)")
             case .closed(let reason):
-                if let id = state.authenticatedID { audio.connectionClosed(peerID: id, owner: conn) }
+                if let id = state.authenticatedID { audio.connectionClosed(peerID: id, owner: conn); tx.connectionClosed(peerID: id, owner: conn) }
                 if let id = state.authenticatedID, connections[id] === conn {
                     connections[id] = nil
                     online.remove(id)
+                    capabilities[id] = nil
                     log.notice("offline \(id, privacy: .public): \(reason, privacy: .public)")
                 }
             }
@@ -303,11 +326,13 @@ public final class DeviceHub {
         var peerFP: Data?
         var peer: (id: String, name: String, kind: DeviceKind)?
         var authenticatedID: String?
+        var caps: [String] = []
     }
 
-    private func markOnline(_ id: String, _ conn: PeerConnection) {
+    private func markOnline(_ id: String, _ conn: PeerConnection, caps: [String]) {
         if let old = connections[id], old !== conn { old.cancel() }
         connections[id] = conn
+        capabilities[id] = caps
         online.insert(id)
         log.notice("online \(id, privacy: .public)")
     }

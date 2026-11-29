@@ -25,8 +25,8 @@ TLS 1.3, TCP. Frame = 4‑byte big‑endian length (max 1 MiB, larger means clos
 | `hello` | both | `id, name, kind, v, caps:[audio_tx,audio_rx,file,screen_tx,screen_rx]` | First frame after TLS |
 | `pair_proof` | both | `mac` (hex) | Pairing only |
 | `ping` / `pong` | both | `ts` | Every 5 s. 3 missed means disconnected |
-| `audio_offer` | sender→receiver | `sid, rate:48000, ch:2, fmt:"s16le", frame_ms:10` | Wants to stream audio |
-| `audio_accept` | receiver→sender | `sid, udp_port, key` (base64 32B), `salt` (base64 4B) | Receiver picks port and key |
+| `audio_offer` | sender→receiver | `sid, rate:48000, ch:2, fmt:"s16le", frame_ms:10` | Wants to stream audio. Either side can be the sender (see §3.0 below) |
+| `audio_accept` | receiver→sender | `sid, udp_port, key` (base64 32B), `salt` (base64 4B) | Receiver picks port, key and salt, whichever side it is |
 | `audio_stop` | either | `sid` | Ends the stream. As a reply to `audio_offer` it means refused (receiver toggle off, bad offer) |
 | `file_offer` | sender→receiver | `fid, name, size, sha256` | One per file |
 | `file_accept` / `file_reject` | receiver→sender | `fid, port` / `fid, reason` | Auto‑accept from paired devices (setting) |
@@ -42,6 +42,14 @@ TLS 1.3, TCP. Frame = 4‑byte big‑endian length (max 1 MiB, larger means clos
 | `error` | either | `code, msg` | |
 
 Unknown `t` values are ignored, not fatal, so the protocol can grow.
+
+### 3.0 Audio direction and capabilities
+Audio flows both ways over the same three messages. The **sender** (whoever has the audio) sends `audio_offer`; the **receiver** answers `audio_accept` with its own UDP port, key and salt (or `audio_stop` to refuse); the sender then streams §4 packets to the UDP port at the host address of the receiver's control connection. Either side ends it with `audio_stop {sid}`, and a control disconnect ends it too.
+- **Device to Mac:** the device offers; the Mac accepts if "receive audio from this device" is on.
+- **Mac to device:** the Mac offers. The Mac only offers to a device whose `hello` caps contain `audio_rx`, and only when the person turned "Send Mac audio" on for it. A device that cannot play audio must leave `audio_rx` out. It answers with `audio_accept` or `audio_stop` (refused), and may send `audio_stop {sid}` at any time to end the stream.
+- `audio_tx` in caps means the device can send audio; `audio_rx` means it can receive it. The Mac advertises `audio_rx` (and `file`). One stream per direction per device at a time; a new offer replaces the old stream of the same direction.
+- `sid`s are chosen by the offering side. Each side routes `audio_stop` by `sid`, so a stop for the other direction's stream is ignored.
+- A device receiving the Mac's audio accepts datagrams only from the Mac's address (the host of its control connection), as §4 says for the Mac.
 
 ### 3.1 Quick Drop (`drop_*`)
 AirDrop-style send for paired devices, on top of the file stream (§5). One `drop_offer` covers a whole multi-select share, so the person sees **one** prompt per batch.
@@ -59,7 +67,7 @@ ciphertext: AES‑256‑GCM(key, nonce = salt(4) ‖ 0x00000000 ‖ seq(4) ... 1
 tag (16 B)
 ```
 - Exactly 1948 bytes per datagram. The receiver drops anything with a wrong length, magic or version, a bad tag, or a `ts` that is not a multiple of 480, and any packet whose `ts` is older than the playout point. `ts` is the index of the packet's first sample; it advances by 480 per packet, and the receiver slots packets by `ts`, not by arrival order. `seq` only feeds the nonce (a fresh key per session, so a nonce is never reused).
-- The receiver accepts datagrams only from the host address of the device's control connection and tears the stream down on `audio_stop`, on control disconnect, or after 5 s without a valid packet. The key and salt travel only inside the TLS control channel.
+- The receiver accepts datagrams only from the host address of the sender's control connection and tears the stream down on `audio_stop`, on control disconnect, or after 5 s without a valid packet. The key and salt travel only inside the TLS control channel.
 - **Jitter buffer:** target 40 ms, adaptive 20 to 120 ms. Underrun means play silence. If depth stays above target + 30 ms for 1 s (clock drift), drop one 10 ms frame. `shortcut:` frame drop/insert instead of resampling, so expect a rare click. Upgrade to a tiny resampler if audible.
 
 ### 4.1 Audio vectors
