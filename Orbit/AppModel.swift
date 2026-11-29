@@ -107,7 +107,7 @@ final class AppModel: TransferDelegate {
         let row = ActiveTransfer(id: id, title: title, peerName: device.name, direction: .outgoing, progress: progress)
         active.append(row)
         let task = Task {
-            let outcome = await hub.sendFiles(urls, to: device.id, progress: progress)
+            let outcome = await hub.sendDrop(urls: urls, to: device.id, progress: progress)
             finish(row, outcome)
         }
         progress.cancellationHandler = { task.cancel() }

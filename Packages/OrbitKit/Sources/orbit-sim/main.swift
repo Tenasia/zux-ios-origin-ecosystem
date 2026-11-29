@@ -1,6 +1,7 @@
 // orbit-sim: a fake Orbit peer (phone-like) for testing the Mac app without the Android app.
 // Usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect
 //        | send [--as-name N] <files…> | receive --dir <dir> [--policy accept|decline]
+//        | drop <files…> | drop --text "…" | drop --url …
 import Foundation
 import Network
 import OrbitKit
@@ -15,7 +16,7 @@ func option(_ flag: String) -> String? {
     return args[i + 1]
 }
 let name = option("--name") ?? "sim"
-let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name"]
+let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url"]
 /// Non-flag arguments (the command first, then its operands), skipping the values of flags that take one.
 let operands: [String] = {
     var out: [String] = [], skip = false
@@ -23,7 +24,7 @@ let operands: [String] = {
     return out
 }()
 guard let command = operands.first else {
-    die("usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect | send <files…> | receive --dir <dir>")
+    die("usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect | send <files…> | receive --dir <dir> | drop <files…>|--text|--url")
 }
 let fileArguments = operands.dropFirst().map { URL(filePath: $0) }
 
@@ -182,6 +183,19 @@ case "send":
     for f in outcome.files { log(f.ok ? "SENT \(f.name)" : "FAILED \(f.name): \(f.error ?? "?")") }
     log("\(outcome.ok ? "OK" : "FAILED"): \(bytes) bytes in \(String(format: "%.2f", seconds)) s = \(String(format: "%.1f", Double(bytes) / 1e6 / max(seconds, 0.001))) MB/s")
     exit(outcome.ok ? 0 : 1)
+
+case "drop":
+    let text = option("--text"), link = option("--url")
+    guard !fileArguments.isEmpty || text != nil || link != nil else { die("drop needs files, --text or --url") }
+    let (conn, host) = await goOnline()
+    log("offering \(fileArguments.count) file(s)\(text != nil ? " + text" : "")\(link != nil ? " + link" : "") to \(host.name); waiting for the answer")
+    let started = Date()
+    let outcome = await sender.drop(urls: fileArguments, text: text, url: link, to: host.id, via: conn, progress: Progress(totalUnitCount: 0))
+    for f in outcome.files { log(f.ok ? "DROPPED \(f.name)" : "FAILED \(f.name): \(f.error ?? "?")") }
+    if outcome.declined { log("DECLINED (declined, refused or timed out)") }
+    if let e = outcome.error { log("ERROR: \(e)") }
+    log("\(outcome.ok ? "OK" : "NOT DELIVERED") after \(String(format: "%.2f", Date().timeIntervalSince(started))) s")
+    exit(outcome.ok ? 0 : outcome.declined ? 3 : 1)
 
 case "receive":
     _ = await goOnline()
