@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import OrbitKit
 
 extension DeviceKind {
@@ -14,6 +15,7 @@ extension DeviceKind {
 struct DeviceListView: View {
     let model: AppModel
     let checkForUpdates: () -> Void
+    @State private var zoneTargeted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -23,6 +25,7 @@ struct DeviceListView: View {
                 list
             }
             Divider()
+            Button("Send File…") { model.pickAndSend() }.buttonStyle(.plain)
             Button("Check for Updates…", action: checkForUpdates).buttonStyle(.plain)
             Button("Quit Orbit") { NSApplication.shared.terminate(nil) }.buttonStyle(.plain)
         }
@@ -45,8 +48,15 @@ struct DeviceListView: View {
                 Text(device.name)
                 Spacer()
             }
-            .contextMenu { Button("Unpair") { model.unpair(device) } }
+            .contentShape(Rectangle())
+            .onDrop(of: [.fileURL], isTargeted: nil) { providers in model.handleDrop(providers, on: device); return true }
+            .contextMenu {
+                Toggle("Auto-accept from this device", isOn: Binding(get: { device.autoAccept }, set: { model.setAutoAccept(device, $0) }))
+                Button("Unpair") { model.unpair(device) }
+            }
         }
+        dropZone
+        transfers
         Text("Nearby").font(.headline).padding(.top, 4)
         if model.nearby.isEmpty {
             Text("No new devices found").foregroundStyle(.secondary)
@@ -57,6 +67,48 @@ struct DeviceListView: View {
                 Text(peer.name)
                 Spacer()
                 Button("Pair") { model.beginPairing() }
+            }
+        }
+    }
+
+    private var dropZone: some View {
+        VStack(spacing: 6) {
+            if model.pendingURLs.isEmpty {
+                Text("Drop files here").foregroundStyle(.secondary)
+            } else {
+                Text("Send \(model.pendingURLs.count) file(s) to:").font(.caption)
+                ForEach(model.onlineDevices) { device in Button(device.name) { model.choose(device) } }
+                Button("Cancel") { model.cancelPending() }
+            }
+            if let notice = model.notice { Text(notice).font(.caption).foregroundStyle(.orange) }
+        }
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4]))
+            .foregroundStyle(zoneTargeted ? Color.accentColor : Color.secondary.opacity(0.5)))
+        .onDrop(of: [.fileURL], isTargeted: $zoneTargeted) { providers in model.handleDrop(providers, on: nil); return true }
+    }
+
+    @ViewBuilder private var transfers: some View {
+        ForEach(model.active) { t in
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Image(systemName: t.direction == .incoming ? "arrow.down.circle" : "arrow.up.circle")
+                    Text("\(t.title) · \(t.peerName)").lineLimit(1)
+                    Spacer()
+                    Button { model.cancel(t) } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
+                }
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in ProgressView(value: t.progress.fractionCompleted) }
+            }
+        }
+        if !model.recent.isEmpty {
+            Text("Recent").font(.headline).padding(.top, 4)
+            ForEach(model.recent) { r in
+                HStack {
+                    Image(systemName: r.ok ? "checkmark.circle" : "exclamationmark.triangle").foregroundStyle(r.ok ? Color.green : Color.orange)
+                    Text("\(r.title) · \(r.peerName)").lineLimit(1)
+                    Spacer()
+                    Text(r.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
         }
     }

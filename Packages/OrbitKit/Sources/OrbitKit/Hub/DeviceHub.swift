@@ -96,6 +96,11 @@ public final class DeviceHub {
         return c.string
     }
 
+    public func setAutoAccept(id: String, _ value: Bool) {
+        try? store.setAutoAccept(id: id, value)
+        paired = store.devices
+    }
+
     public func unpair(id: String) {
         connections[id]?.send(.unpair)
         try? store.remove(id: id)

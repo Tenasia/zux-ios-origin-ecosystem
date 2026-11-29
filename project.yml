@@ -39,6 +39,12 @@ targets:
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSLocalNetworkUsageDescription: Orbit discovers and talks to your other devices on the local network.
         NSBonjourServices: [_orbit._tcp]
+        NSServices:
+          - NSMenuItem:
+              default: Send with Orbit
+            NSMessage: sendWithOrbit
+            NSPortName: Orbit
+            NSSendFileTypes: [public.item]
         SUFeedURL: https://tenasia.github.io/zux-ios-origin-ecosystem/appcast.xml
         SUPublicEDKey: 4wXTA93yWPeNcuhx5aaY7FJU2g9lCnkBQ26XeFfriu8=
         SUEnableAutomaticChecks: true
