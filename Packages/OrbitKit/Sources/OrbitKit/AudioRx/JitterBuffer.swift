@@ -79,6 +79,9 @@ public final class JitterBuffer: @unchecked Sendable { // SPSC: see the access r
         return h < 0 || p < 0 ? 0 : max(0, Int(h + 1 - p))
     }
 
+    /// Index of the frame most recently consumed (valid right after `popFrame` returned true).
+    public var lastPlayedFrame: Int64 { playIndex.load(ordering: .relaxed) - 1 }
+
     // MARK: Producer
 
     /// `payload` is one 1920 B frame of s16le stereo for frame index `frame`. Returns false when it was not stored.
