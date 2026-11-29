@@ -15,9 +15,15 @@ public struct Transfer: Identifiable, @unchecked Sendable { // Progress is threa
 public struct IncomingDrop: Sendable, Equatable {
     public let id: String, peerID: String, peerName: String
     public let items: [OfferedFile]
+    /// Inline payloads of a Quick Drop (already validated: at most 64 KiB, `url` is http or https).
+    public var text: String?, url: String?
 
     public var title: String {
-        items.count == 1 ? FileName.sanitize(items[0].name) : "\(items.count) files"
+        switch items.count {
+        case 0: text != nil ? "Text" : "Link"
+        case 1: FileName.sanitize(items[0].name)
+        default: "\(items.count) files"
+        }
     }
 }
 
@@ -36,7 +42,9 @@ public struct TransferOutcome: Sendable, Equatable {
     public var declined = false
     public var error: String?
     public var decision: DropDecision?
-    public var ok: Bool { !declined && error == nil && !files.isEmpty && files.allSatisfy(\.ok) }
+    /// Inline payloads of an accepted drop; the app applies them (clipboard, browser).
+    public var text: String?, url: String?
+    public var ok: Bool { !declined && error == nil && files.allSatisfy(\.ok) }
 }
 
 /// The app's side of transfers: decides on offers and observes progress.

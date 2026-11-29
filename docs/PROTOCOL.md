@@ -31,6 +31,10 @@ TLS 1.3, TCP. Frame = 4‑byte big‑endian length (max 1 MiB, larger means clos
 | `file_offer` | sender→receiver | `fid, name, size, sha256` | One per file |
 | `file_accept` / `file_reject` | receiver→sender | `fid, port` / `fid, reason` | Auto‑accept from paired devices (setting) |
 | `file_done` | receiver→sender | `fid, ok` | After hash check |
+| `drop_offer` | sender→receiver | `did, items:[{fid,name,size,sha256,kind}], text?, url?` | Quick Drop: one offer per batch (see §3.1) |
+| `drop_accept` | receiver→sender | `did, port` | `port` is the receiver's one file listener for the whole batch (0 when there are no files) |
+| `drop_decline` | receiver→sender | `did` | Declined, timed out, invalid or from an unpaired device |
+| `drop_done` | receiver→sender | `did, results:[{fid, ok}]` | After every file was checked (`[]` for a text/link-only drop) |
 | `screen_offer` | sender→receiver | `sid, codec:"h264"|"hevc", w, h, fps` | |
 | `screen_accept` | receiver→sender | `sid, port` | |
 | `screen_stop` | either | `sid` | |
@@ -38,6 +42,15 @@ TLS 1.3, TCP. Frame = 4‑byte big‑endian length (max 1 MiB, larger means clos
 | `error` | either | `code, msg` | |
 
 Unknown `t` values are ignored, not fatal, so the protocol can grow.
+
+### 3.1 Quick Drop (`drop_*`)
+AirDrop-style send for paired devices, on top of the file stream (§5). One `drop_offer` covers a whole multi-select share, so the person sees **one** prompt per batch.
+- `items[]` are files (`kind` is `"file"`, reserved for later kinds; a receiver rejects any other value). Their `fid`s identify them in the stream and in `drop_done`. A drop may carry no files at all.
+- `text` and `url` ride inline in the offer, at most 64 KiB each (UTF-8 bytes): no stream. `text` goes to the receiver's clipboard once accepted. `url` must be `http` or `https` with a host; anything else (`file:`, `javascript:`, …) makes the receiver refuse the whole offer (`error {code:"bad_offer"}`, then `drop_decline`). A link is opened only after the person accepted it explicitly, never by auto-accept.
+- The receiver answers within 60 s (person or auto-accept policy). No answer means `drop_decline`.
+- On `drop_accept` with files, the sender connects to `port` and sends the files **sequentially**, each prefixed with `{fid}` as in §5, in `items` order. The receiver replies `drop_done` with one result per file; a bad file does not fail the others.
+- Receivers reject offers from unpaired devices. Per-device auto-accept (default on) is receiver-side policy, not protocol.
+- `file_offer` stays for programmatic single-file sends; it is always a plain file.
 
 ## 4 Audio packets (UDP)
 ```
@@ -103,6 +116,13 @@ frame: 0000005b7b226d6163223a223765303731633732303634633465666134383437366161616
 ```
 json:  {"fid":"11111111-1111-1111-1111-111111111111","name":"photo.jpg","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","size":12345,"t":"file_offer"}
 frame: 000000ab7b22666964223a2231313131313131312d313131312d313131312d313131312d313131313131313131313131222c226e616d65223a2270686f746f2e6a7067222c22736861323536223a2265336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535222c2273697a65223a31323334352c2274223a2266696c655f6f66666572227d
+```
+
+**drop_offer**
+
+```
+json:  {"did":"22222222-2222-2222-2222-222222222222","items":[{"fid":"11111111-1111-1111-1111-111111111111","kind":"file","name":"photo.jpg","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","size":12345},{"fid":"33333333-3333-3333-3333-333333333333","kind":"file","name":"notes.pdf","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","size":0}],"t":"drop_offer","text":"hello orbit"}
+frame: 000001ac7b22646964223a2232323232323232322d323232322d323232322d323232322d323232323232323232323232222c226974656d73223a5b7b22666964223a2231313131313131312d313131312d313131312d313131312d313131313131313131313131222c226b696e64223a2266696c65222c226e616d65223a2270686f746f2e6a7067222c22736861323536223a2265336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535222c2273697a65223a31323334357d2c7b22666964223a2233333333333333332d333333332d333333332d333333332d333333333333333333333333222c226b696e64223a2266696c65222c226e616d65223a226e6f7465732e706466222c22736861323536223a2265336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535222c2273697a65223a307d5d2c2274223a2264726f705f6f66666572222c2274657874223a2268656c6c6f206f72626974227d
 ```
 
 **Pairing HMAC**

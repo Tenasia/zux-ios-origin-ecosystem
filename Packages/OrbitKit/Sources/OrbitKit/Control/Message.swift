@@ -18,6 +18,11 @@ public struct OfferedFile: Codable, Equatable, Sendable {
     }
 }
 
+public struct DropResult: Codable, Equatable, Sendable {
+    public var fid: String, ok: Bool
+    public init(fid: String, ok: Bool) { self.fid = fid; self.ok = ok }
+}
+
 /// Control-channel message (PROTOCOL.md §3.3). Unknown `t` values decode to `.unknown` and are ignored.
 public enum Message: Codable, Equatable, Sendable {
     case hello(id: String, name: String, kind: DeviceKind, v: Int, caps: [String])
@@ -31,6 +36,10 @@ public enum Message: Codable, Equatable, Sendable {
     case fileAccept(fid: String, port: Int)
     case fileReject(fid: String, reason: String)
     case fileDone(fid: String, ok: Bool)
+    case dropOffer(did: String, items: [OfferedFile], text: String?, url: String?)
+    case dropAccept(did: String, port: Int)
+    case dropDecline(did: String)
+    case dropDone(did: String, results: [DropResult])
     case screenOffer(sid: String, codec: String, w: Int, h: Int, fps: Int)
     case screenAccept(sid: String, port: Int)
     case screenStop(sid: String)
@@ -41,6 +50,7 @@ public enum Message: Codable, Equatable, Sendable {
     private enum K: String, CodingKey {
         case t, id, name, kind, v, caps, mac, ts, sid, rate, ch, fmt, frame_ms, udp_port, key, salt
         case fid, size, sha256, port, reason, ok, codec, w, h, fps, code, msg
+        case did, items, text, url, results
     }
 
     public init(from decoder: Decoder) throws {
@@ -63,6 +73,11 @@ public enum Message: Codable, Equatable, Sendable {
         case "file_accept": self = .fileAccept(fid: try c.decode(String.self, forKey: .fid), port: try c.decode(Int.self, forKey: .port))
         case "file_reject": self = .fileReject(fid: try c.decode(String.self, forKey: .fid), reason: try c.decode(String.self, forKey: .reason))
         case "file_done": self = .fileDone(fid: try c.decode(String.self, forKey: .fid), ok: try c.decode(Bool.self, forKey: .ok))
+        case "drop_offer": self = .dropOffer(did: try c.decode(String.self, forKey: .did), items: try c.decodeIfPresent([OfferedFile].self, forKey: .items) ?? [],
+                                             text: try c.decodeIfPresent(String.self, forKey: .text), url: try c.decodeIfPresent(String.self, forKey: .url))
+        case "drop_accept": self = .dropAccept(did: try c.decode(String.self, forKey: .did), port: try c.decode(Int.self, forKey: .port))
+        case "drop_decline": self = .dropDecline(did: try c.decode(String.self, forKey: .did))
+        case "drop_done": self = .dropDone(did: try c.decode(String.self, forKey: .did), results: try c.decode([DropResult].self, forKey: .results))
         case "screen_offer": self = .screenOffer(sid: try c.decode(String.self, forKey: .sid), codec: try c.decode(String.self, forKey: .codec),
                                                  w: try c.decode(Int.self, forKey: .w), h: try c.decode(Int.self, forKey: .h),
                                                  fps: try c.decode(Int.self, forKey: .fps))
@@ -96,6 +111,12 @@ public enum Message: Codable, Equatable, Sendable {
         case let .fileAccept(fid, port): try c.encode("file_accept", forKey: .t); try c.encode(fid, forKey: .fid); try c.encode(port, forKey: .port)
         case let .fileReject(fid, reason): try c.encode("file_reject", forKey: .t); try c.encode(fid, forKey: .fid); try c.encode(reason, forKey: .reason)
         case let .fileDone(fid, ok): try c.encode("file_done", forKey: .t); try c.encode(fid, forKey: .fid); try c.encode(ok, forKey: .ok)
+        case let .dropOffer(did, items, text, url):
+            try c.encode("drop_offer", forKey: .t); try c.encode(did, forKey: .did); try c.encode(items, forKey: .items)
+            try c.encodeIfPresent(text, forKey: .text); try c.encodeIfPresent(url, forKey: .url)
+        case let .dropAccept(did, port): try c.encode("drop_accept", forKey: .t); try c.encode(did, forKey: .did); try c.encode(port, forKey: .port)
+        case let .dropDecline(did): try c.encode("drop_decline", forKey: .t); try c.encode(did, forKey: .did)
+        case let .dropDone(did, results): try c.encode("drop_done", forKey: .t); try c.encode(did, forKey: .did); try c.encode(results, forKey: .results)
         case let .screenOffer(sid, codec, w, h, fps):
             try c.encode("screen_offer", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(codec, forKey: .codec)
             try c.encode(w, forKey: .w); try c.encode(h, forKey: .h); try c.encode(fps, forKey: .fps)
@@ -110,7 +131,7 @@ public enum Message: Codable, Equatable, Sendable {
     /// File-transfer messages (offers go to the receiving side, answers to the sending side).
     public var isFileMessage: Bool {
         switch self {
-        case .fileOffer, .fileAccept, .fileReject, .fileDone: true
+        case .fileOffer, .fileAccept, .fileReject, .fileDone, .dropOffer, .dropAccept, .dropDecline, .dropDone: true
         default: false
         }
     }

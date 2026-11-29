@@ -6,11 +6,16 @@ import Network
 /// Test delegate: fixed decision, records what it saw.
 @MainActor final class StubDelegate: TransferDelegate {
     var decision: DropDecision
+    var delay: Double = 0
     var drops: [IncomingDrop] = []
     var began: [Transfer] = []
     var ended: [TransferOutcome] = []
     init(_ decision: DropDecision = .accept) { self.decision = decision }
-    func decide(_ drop: IncomingDrop) async -> DropDecision { drops.append(drop); return decision }
+    func decide(_ drop: IncomingDrop) async -> DropDecision {
+        drops.append(drop)
+        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+        return decision
+    }
     func transferBegan(_ transfer: Transfer) { began.append(transfer) }
     func transferEnded(_ transfer: Transfer, _ outcome: TransferOutcome) { ended.append(outcome) }
 }

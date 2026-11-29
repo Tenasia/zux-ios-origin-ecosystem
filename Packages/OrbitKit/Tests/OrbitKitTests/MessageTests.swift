@@ -10,6 +10,9 @@ import Foundation
         .audioAccept(sid: "s", udpPort: 5000, key: "a2V5", salt: "c2FsdA=="), .audioStop(sid: "s"),
         .fileOffer(fid: "f", name: "a.txt", size: 3, sha256: "00"), .fileAccept(fid: "f", port: 9),
         .fileReject(fid: "f", reason: "no"), .fileDone(fid: "f", ok: true),
+        .dropOffer(did: "d", items: [OfferedFile(fid: "f", name: "a.txt", size: 3, sha256: "00")], text: "t", url: "https://example.com"),
+        .dropOffer(did: "d", items: [], text: nil, url: nil), .dropAccept(did: "d", port: 9), .dropDecline(did: "d"),
+        .dropDone(did: "d", results: [DropResult(fid: "f", ok: true), DropResult(fid: "g", ok: false)]),
         .screenOffer(sid: "s", codec: "h264", w: 1280, h: 720, fps: 30), .screenAccept(sid: "s", port: 7),
         .screenStop(sid: "s"), .unpair, .error(code: "e", msg: "m"),
     ]

@@ -115,6 +115,12 @@ public final class DeviceHub {
         return await sender.send(urls, to: id, via: conn, progress: progress)
     }
 
+    /// Quick Drop to an online paired device. See `FileSender.drop`.
+    public func sendDrop(urls: [URL], text: String? = nil, url: String? = nil, to id: String, progress: Progress) async -> TransferOutcome {
+        guard let conn = connections[id] else { return TransferOutcome(error: "device is offline") }
+        return await sender.drop(urls: urls, text: text, url: url, to: id, via: conn, progress: progress)
+    }
+
     // MARK: Connections
 
     private func accept(_ nw: NWConnection) {

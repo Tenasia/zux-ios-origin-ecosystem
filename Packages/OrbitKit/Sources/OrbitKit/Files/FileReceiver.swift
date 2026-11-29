@@ -30,31 +30,46 @@ import os
             let item = OfferedFile(fid: fid, name: name, size: size, sha256: sha256)
             let replies = Replies(accept: { .fileAccept(fid: fid, port: $0) }, decline: { .fileReject(fid: fid, reason: $0) },
                                   done: { .fileDone(fid: fid, ok: $0.allSatisfy(\.ok)) })
-            Task { await process(id: fid, items: [item], peerID: peerID, replies: replies, via: conn) }
+            Task { await process(id: fid, items: [item], text: nil, url: nil, peerID: peerID, replies: replies, via: conn) }
+        case let .dropOffer(did, items, text, url):
+            let replies = Replies(accept: { .dropAccept(did: did, port: $0) }, decline: { _ in .dropDecline(did: did) },
+                                  done: { results in .dropDone(did: did, results: results.map { DropResult(fid: $0.fid, ok: $0.ok) }) })
+            Task { await process(id: did, items: items, text: text, url: url, peerID: peerID, replies: replies, via: conn) }
         default: break
         }
     }
 
-    private func process(id: String, items: [OfferedFile], peerID: String, replies: Replies, via conn: PeerConnection) async {
+    private func process(id: String, items: [OfferedFile], text: String?, url: String?, peerID: String, replies: Replies,
+                         via conn: PeerConnection) async {
         guard let peer = store.device(id: peerID), let pinned = Data(hex: peer.fingerprint) else {
             return conn.send(replies.decline("not_paired"))
         }
-        let drop = IncomingDrop(id: id, peerID: peerID, peerName: peer.name, items: items)
-        guard !items.isEmpty, items.allSatisfy({ $0.size >= 0 && $0.kind == "file" && Data(hex: $0.sha256)?.count == 32 }) else {
-            log.notice("refused malformed offer \(id, privacy: .public) from \(peer.name, privacy: .public)")
+        let drop = IncomingDrop(id: id, peerID: peerID, peerName: peer.name, items: items, text: text, url: url)
+        do { try DropSession.validate(items: items, text: text, url: url) } catch {
+            log.notice("refused offer \(id, privacy: .public) from \(peer.name, privacy: .public): \(String(describing: error), privacy: .public)")
+            conn.send(.error(code: "bad_offer", msg: "\(error)"))
             return conn.send(replies.decline("bad_offer"))
         }
+        var session = DropSession(did: id, now: Date())
         let delegate = delegate
         let fallback: DropDecision = peer.autoAccept ? .autoAccept : .decline
-        let decision = await withTimeout(offerTimeout) { await delegate?.decide(drop) ?? fallback } ?? .decline
+        let answer = await withTimeout(offerTimeout) { await delegate?.decide(drop) ?? fallback }
+        if answer == nil { session.timeOut() }
+        let decision = answer ?? .decline
         log.notice("offer \(id, privacy: .public) from \(peer.name, privacy: .public): \(String(describing: decision), privacy: .public)")
 
         let total = items.reduce(0) { $0 + Int64($1.size) }
         let transfer = Transfer(id: id, direction: .incoming, peerName: peer.name, title: drop.title, progress: Progress(totalUnitCount: total))
-        guard decision.accepted else {
-            conn.send(replies.decline("declined"))
+        guard decision.accepted, session.accept(port: 0, now: Date()) else {
+            session.decline()
+            conn.send(replies.decline(session.state == .timedOut ? "timeout" : "declined"))
             delegate?.transferEnded(transfer, TransferOutcome(declined: true, decision: decision))
             return
+        }
+        guard !items.isEmpty else { // text/link only: nothing to stream
+            conn.send(replies.accept(0))
+            delegate?.transferEnded(transfer, TransferOutcome(decision: decision, text: text, url: url))
+            return conn.send(replies.done([]))
         }
         let stream: IncomingStream, port: UInt16
         do {
@@ -66,11 +81,13 @@ import os
             return
         }
         transfer.progress.cancellationHandler = { stream.cancel() }
+        session.begin()
         delegate?.transferBegan(transfer)
         conn.send(replies.accept(Int(port)))
         let results = await stream.receive(items, into: destination(), progress: transfer.progress)
         for r in results where !r.ok { log.error("\(r.name, privacy: .public) failed: \(r.error ?? "?", privacy: .public)") }
-        delegate?.transferEnded(transfer, TransferOutcome(files: results, decision: decision))
+        session.finish(results.map { DropResult(fid: $0.fid, ok: $0.ok) })
+        delegate?.transferEnded(transfer, TransferOutcome(files: results, decision: decision, text: text, url: url))
         conn.send(replies.done(results))
     }
 }
