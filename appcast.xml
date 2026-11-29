@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Orbit</title>
+    <item>
+      <title>Version 0.0.1</title>
+      <pubDate>Sun, 29 Nov 2026 07:37:12 +0000</pubDate>
+      <sparkle:version>10</sparkle:version>
+      <sparkle:shortVersionString>0.0.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/Tenasia/zux-ios-origin-ecosystem/releases/download/v0.0.1/Orbit-0.0.1.zip" type="application/octet-stream" sparkle:edSignature="+pPqn2cp9BPWUp5EJiJR767lyhi5YVw8iZiB68NuxymyBPrNoNlM4nPGfBbxZTQzwqIe2z7HeJP95LbWO2EwAQ==" length="1030489" />
+    </item>
+  </channel>
+</rss>
