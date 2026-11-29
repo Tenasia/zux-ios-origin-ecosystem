@@ -4,6 +4,7 @@
 //        | drop <files…> | drop --text "…" | drop --url …
 //        | pair also takes --mac-id ID
 //        | stream <file>|--tone HZ [--loss PCT] [--jitter MS] [--seconds N] [--send-log PATH]
+//        | listen [--record PATH] [--mute]   (receives the Mac's audio; advertises audio_rx)
 import AVFoundation
 import CryptoKit
 import Foundation
@@ -20,7 +21,7 @@ func option(_ flag: String) -> String? {
     return args[i + 1]
 }
 let name = option("--name") ?? "sim"
-let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url", "--mac-id", "--loss", "--jitter", "--tone", "--send-log"]
+let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url", "--mac-id", "--loss", "--jitter", "--tone", "--send-log", "--record"]
 /// Non-flag arguments (the command first, then its operands), skipping the values of flags that take one.
 let operands: [String] = {
     var out: [String] = [], skip = false
@@ -37,7 +38,7 @@ let identity: Identity
 do { identity = try FileIdentityStore(directory: simDirectory).loadOrCreate() } catch { die("identity: \(error)") }
 let deviceID = loadOrCreateDeviceID(key: "orbit.sim.\(name).id")
 let store = PairedStore(url: simDirectory.appending(path: "paired.json"))
-let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: .phone, v: OrbitKit.protocolVersion, caps: ["audio_tx", "file"])
+let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: .phone, v: OrbitKit.protocolVersion, caps: command == "listen" ? ["audio_rx", "file"] : ["audio_tx", "file"])
 
 /// Test delegate for the receiving side: answers every offer with `policy` and logs what happens.
 @MainActor final class SimDelegate: TransferDelegate {
@@ -320,6 +321,41 @@ case "receive":
     _ = await goOnline()
     log("receiving into \(receiveDirectory.path), policy \(simDelegate.policy)")
     while true { try? await Task.sleep(for: .seconds(3600)) }
+
+case "listen":
+    // The receiving end of Mac-to-device audio: accepts the Mac's audio_offer and plays it through the Phase 3 receive pipeline.
+    let (conn, host) = await goOnline()
+    let mixer = AudioMixer(defaults: UserDefaults(suiteName: "orbit-sim")!)
+    if args.contains("--mute") { mixer.masterVolume = 0 } // the recording tap sits before the master volume, so it still gets the audio
+    let rx = AudioReceiver(mixer: mixer, store: store)
+    let recordPath = option("--record").map { ($0 as NSString).expandingTildeInPath }
+    log("listening for the Mac's audio\(args.contains("--mute") ? " (output muted)" : "")\(recordPath.map { ", recording to \($0)" } ?? "")")
+    Task { // stream start / end, as seen from the mixer
+        var streams = 0, live = false
+        while true {
+            try? await Task.sleep(for: .milliseconds(50))
+            if !live && rx.active.contains(host.id) {
+                live = true; streams += 1
+                if let p = recordPath {
+                    let path = streams == 1 ? p : (p as NSString).deletingPathExtension + "-\(streams)." + (p as NSString).pathExtension
+                    do { try mixer.startRecording(to: URL(filePath: path)); log("recording stream \(streams) to \(path)") } catch { log("record failed: \(error)") }
+                }
+                log("STREAM STARTED (\(streams))")
+            } else if live && !rx.active.contains(host.id) {
+                live = false
+                if recordPath != nil { mixer.stopRecording() }
+                log("STREAM ENDED (\(streams)); played \(mixer.counters(id: host.id)?.played ?? 0) frames")
+            }
+        }
+    }
+    for await m in audioMessages {
+        switch m {
+        case .audioOffer(let sid, let rate, let ch, let fmt, _): log("audio_offer \(sid.prefix(8)) \(rate) Hz \(ch) ch \(fmt)")
+        case .audioStop(let sid): log("audio_stop \(sid.prefix(8)) received")
+        default: break
+        }
+        rx.handle(m, peerID: host.id, peerHost: conn.remoteHost, owner: conn) { conn.send($0) }
+    }
 
 default:
     die("unknown command \(command)")
