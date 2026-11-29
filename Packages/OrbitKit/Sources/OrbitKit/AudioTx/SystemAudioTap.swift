@@ -82,10 +82,12 @@ public final class SystemAudioTap: CaptureSource, @unchecked Sendable { // `stat
         let description: CATapDescription
         switch target {
         case .allExceptSelf:
-            // Without an audio object of its own yet Orbit cannot be excluded; that would feed device audio back to the device.
-            let own = Self.processObject(pid: getpid()).map { [$0] } ?? []
-            if own.isEmpty { log.notice("own process object not available yet; tapping without the exclusion") }
-            description = CATapDescription(stereoGlobalTapButExcludeProcesses: own)
+            let own = Self.processObject(pid: getpid())
+            description = Self.productDescription(ownObject: own, bundleID: Bundle.main.bundleIdentifier)
+            if own == nil {
+                if #available(macOS 26, *) { log.notice("own process object not available yet; excluding Orbit by bundle ID") }
+                else { log.notice("own process object not available yet; will restart the tap when it appears"); watchForOwnObject(mode: mode, deliver: deliver, onEvent: onEvent) }
+            }
         case .process(let pid):
             guard let object = Self.processObject(pid: pid) else { throw TapFailure.unavailable("process \(pid) has no audio object (is it playing?)") }
             description = CATapDescription(stereoMixdownOfProcesses: [object])
@@ -103,6 +105,31 @@ public final class SystemAudioTap: CaptureSource, @unchecked Sendable { // `stat
         }
         do { try finishStart(tap: tap, description: description, deliver: deliver, onEvent: onEvent) } catch { teardown(tap: tap); throw error }
         log.notice("tap started (\(mode.rawValue, privacy: .public), \(String(describing: self.target), privacy: .public))")
+    }
+
+    /// Product-mode description: everything except Orbit, so device audio played by the Mac never loops back to the device.
+    /// On macOS 26+ Orbit is also excluded by bundle ID, which works before its process object exists.
+    static func productDescription(ownObject: AudioObjectID?, bundleID: String?) -> CATapDescription {
+        let d = CATapDescription(stereoGlobalTapButExcludeProcesses: ownObject.map { [$0] } ?? [])
+        if #available(macOS 26, *), let bundleID { d.bundleIDs = [bundleID] }
+        return d
+    }
+
+    /// macOS 15 to 25: Orbit's own process object appears once it plays audio. Restart the tap then, so the exclusion applies.
+    private func watchForOwnObject(mode: TapMode, deliver: @escaping @Sendable (Data) -> Void, onEvent: @escaping @Sendable (CaptureEvent) -> Void) {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        let queue = DispatchQueue(label: "orbit.audio.tap.own")
+        nonisolated(unsafe) var listener: AudioObjectPropertyListenerBlock?
+        listener = { [weak self] _, _ in
+            guard let self, Self.processObject(pid: getpid()) != nil, let l = listener else { return }
+            var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &a, queue, l)
+            listener = nil
+            guard self.lock.withLock({ $0.running }) else { return }
+            self.log.notice("own process object appeared; restarting the tap to exclude Orbit")
+            do { try self.start(mode: mode, deliver: deliver, onEvent: onEvent) } catch { onEvent(.failure(error as? TapFailure ?? .unavailable("\(error)"))) }
+        }
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener!)
     }
 
     private func finishStart(tap: AudioObjectID, description: CATapDescription, deliver: @escaping @Sendable (Data) -> Void,

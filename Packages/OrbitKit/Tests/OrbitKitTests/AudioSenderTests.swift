@@ -206,3 +206,13 @@ final class Wire: @unchecked Sendable {
         free(one.unsafeMutablePointer); free(two.unsafeMutablePointer)
     }
 }
+
+@Suite struct TapDescriptionTests {
+    @Test func productTapExcludesOrbitByBundleIDAndIsExclusive() {
+        let d = SystemAudioTap.productDescription(ownObject: nil, bundleID: "com.tenasia.orbit")
+        #expect(d.isExclusive)
+        if #available(macOS 26, *) { #expect(d.bundleIDs == ["com.tenasia.orbit"]) }
+        let withObject = SystemAudioTap.productDescription(ownObject: 42, bundleID: "com.tenasia.orbit")
+        #expect(withObject.isExclusive && withObject.processes == [42])
+    }
+}
