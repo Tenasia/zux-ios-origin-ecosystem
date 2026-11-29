@@ -1,0 +1,13 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: swift test --package-path Packages/OrbitKit
+      - run: xcodebuild -project Orbit.xcodeproj -scheme Orbit -configuration Debug -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
