@@ -16,14 +16,19 @@ Legend: **[T]** untested, **[U]** not built, **[S]** known shortcut/limit, **[A]
 - [ ] [T] In-app update beyond 0.1.0. Next confirm: the installed app reaches the latest version via Check for Updates (Phase 0)
 
 ## A2: real pairing and connection (phone, then tablet)
-- [ ] [T] Pairing a real device by QR, including the QR `fp` check against the TLS cert (Phase 1)
-- [ ] [T] Mac accepts an Android Keystore certificate (no EKU), the first interop risk (Android plan A2.1)
-- [ ] [T] Discovery of real devices in Nearby. Unit tests for Advertiser/Browser still missing (Phase 1)
+- [x] [T] Pairing a real device by QR, including the QR `fp` check against the TLS cert (Phase 1). Phone paired by QR (A2)
+- [x] [T] Mac accepts an Android Keystore certificate (no EKU), the first interop risk (Android plan A2.1). Accepted first try (A2)
+- [~] [T] Discovery of real devices in Nearby. Works phone↔Mac (A2). Unit tests for Advertiser/Browser still missing (Phase 1)
 - [ ] [S] "Pair" beside a nearby device starts generic pairing, not pairing with that device (Phase 1)
 - [ ] [T] Real Wi-Fi off/on: device reconnects, and the Mac listener restarts on a path change (Phase 4)
 - [ ] [T] Mac listener `.failed` → backoff restart branch (Phase 4)
 - [ ] [T] Local Network "denied" detection/status in the real world (Phase 4)
 - [ ] [T] Online/offline dot and the ~15 s offline detection with a sleeping phone (Phase 1)
+- [ ] [U] Mac: a known device re-pairing (same fingerprint, e.g. unpaired on the phone while offline) is treated as `hello` from a known peer; the `pair_proof` is ignored and the phone times out. Let a pair-mode proof through for known devices (found in A2)
+- [ ] [T] Phone: wrong-QR rejection live (QR pairing itself works, A2)
+- [ ] [T] Phone: 15 s silence timeout with a real network drop or sleeping phone; screen off 10 min stays connected (A2.4)
+- [ ] [T] Tablet: A2 verify (pair, reconnect, screen-off) once wireless adb is back (A2)
+- [ ] [S] Phone now runs a debug-signed build; reinstall the release APK before testing the in-app updater (A2)
 
 ## A3: files and Quick Drop
 - [ ] [T] Accept / Decline / Accept & Open banner for an incoming drop, and "Reveal in Finder" on Received (Phase 2)

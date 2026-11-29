@@ -42,6 +42,13 @@ dependencies {
     implementation(libs.core.ktx)
     implementation(project(":protocol"))
     implementation(libs.serialization.json)
+    implementation(libs.coroutines.android)
+    implementation(libs.camerax.core)
+    implementation(libs.camerax.camera2)
+    implementation(libs.camerax.lifecycle)
+    implementation(libs.camerax.view)
+    implementation(libs.zxing.core)
+    testImplementation(libs.coroutines.test)
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test.junit)
 }

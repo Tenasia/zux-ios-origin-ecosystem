@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only: adb-driven test hooks (see DebugReceiver). -->
+        <receiver android:name="com.tenasia.orbit.debug.DebugReceiver" android:exported="true"
+            android:permission="android.permission.DUMP" /> <!-- only adb shell holds DUMP, other apps cannot drive these hooks -->
+    </application>
+</manifest>
