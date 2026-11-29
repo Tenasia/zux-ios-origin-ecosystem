@@ -331,9 +331,10 @@ case "listen":
     let recordPath = option("--record").map { ($0 as NSString).expandingTildeInPath }
     log("listening for the Mac's audio\(args.contains("--mute") ? " (output muted)" : "")\(recordPath.map { ", recording to \($0)" } ?? "")")
     Task { // stream start / end, as seen from the mixer
-        var streams = 0, live = false
+        var streams = 0, live = false, played = 0
         while true {
             try? await Task.sleep(for: .milliseconds(50))
+            if live { played = mixer.counters(id: host.id)?.played ?? played }
             if !live && rx.active.contains(host.id) {
                 live = true; streams += 1
                 if let p = recordPath {
@@ -344,7 +345,7 @@ case "listen":
             } else if live && !rx.active.contains(host.id) {
                 live = false
                 if recordPath != nil { mixer.stopRecording() }
-                log("STREAM ENDED (\(streams)); played \(mixer.counters(id: host.id)?.played ?? 0) frames")
+                log("STREAM ENDED (\(streams)); played ~\(played) frames")
             }
         }
     }

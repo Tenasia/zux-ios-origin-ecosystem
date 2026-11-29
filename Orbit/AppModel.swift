@@ -347,7 +347,7 @@ final class AppModel: TransferDelegate {
         for on in [true, false] {
             Self.onDarwinNotification("orbit.debug.send-audio.\(on ? "on" : "off")") { [weak self] in
                 guard let self, let d = self.onlineDevices.first(where: { self.supportsAudioRx($0.id) }) else { return }
-                self.log.notice("DEBUG send Mac audio \(on ? "on" : "off") for \(d.name, privacy: .public)")
+                self.log.notice("DEBUG send Mac audio \(on ? "on" : "off", privacy: .public) for \(d.name, privacy: .public)")
                 self.setSendMacAudio(d, on)
             }
         }
