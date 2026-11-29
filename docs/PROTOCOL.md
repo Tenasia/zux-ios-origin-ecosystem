@@ -35,9 +35,10 @@ TLS 1.3, TCP. Frame = 4‑byte big‑endian length (max 1 MiB, larger means clos
 | `drop_accept` | receiver→sender | `did, port` | `port` is the receiver's one file listener for the whole batch (0 when there are no files) |
 | `drop_decline` | receiver→sender | `did` | Declined, timed out, invalid or from an unpaired device |
 | `drop_done` | receiver→sender | `did, results:[{fid, ok}]` | After every file was checked (`[]` for a text/link-only drop) |
-| `screen_offer` | sender→receiver | `sid, codec:"h264"|"hevc", w, h, fps` | |
-| `screen_accept` | receiver→sender | `sid, port` | |
-| `screen_stop` | either | `sid` | |
+| `screen_offer` | sender→receiver | `sid, codec:"h264"|"hevc", w, h, fps` | The Mac only accepts `h264` for now, up to 4096 x 4096 and 120 fps |
+| `screen_accept` | receiver→sender | `sid, port` | `port` is a one-shot pinned TLS listener (§6) |
+| `screen_stop` | either | `sid` | Ends the stream. As a reply to `screen_offer` it means refused (unpaired, "accept screen" off, bad offer) |
+| `keyframe_req` | receiver→sender | `sid` | After a decode error or a dropped frame: send a keyframe (with SPS/PPS) as soon as possible |
 | `unpair` | either | — | |
 | `error` | either | `code, msg` | |
 
@@ -110,7 +111,29 @@ Per file, in offer order: `[u32 BE len][JSON {"fid": …}]` then exactly `size` 
 - Offers from devices that are not paired are answered with `file_reject {reason:"not_paired"}`. Unanswered offers time out after 60 s.
 
 ## 6 Screen stream
-New TLS connection to `port`: frames of `[u32 len][u8 type: 0=config(SPS/PPS/VPS),1=keyframe,2=frame][u64 pts_us][payload Annex‑B]`. The receiver can send `{"t":"keyframe_req"}` on the control channel after a decode error.
+The **receiver** opens a one-shot TLS listener on port 0 (the same mutual pinning as §5) and returns the port in `screen_accept`; the **sender** connects. Today only a device sends and the Mac receives (Phase 6); Phase 7 reuses the framing in the other direction.
+
+Frames, back to back: `[u32 BE len][u8 type][u64 BE pts_us][payload]`. `len` counts everything after itself (`9 + payload length`) and is at most 8 MiB (more, or less than 9, closes the stream), and `type` is `0` config, `1` keyframe or `2` frame (anything else closes the stream). The payload is Annex-B H.264.
+- `config` carries SPS and PPS (VPS too for HEVC). Send it before every keyframe. A receiver also accepts SPS/PPS inline in a keyframe.
+- `keyframe` is an IDR access unit; `frame` a delta. No B-frames: `pts_us` increases with decode order. Real-time, no frame delay.
+- The receiver decodes in hardware. After a decode error, a missing SPS/PPS, or when it has to drop frames because the decoder is behind (the input queue is bounded), it drops frames until the next keyframe and sends `keyframe_req {sid}` on the control channel (at most once a second). The sender then makes the next frame a keyframe.
+- The stream ends when either side closes it or sends `screen_stop`, or the control connection drops. There is no idle timeout (an encoder may send nothing while the screen does not change), but the listener closes after 15 s without a connection.
+- `orbit-sim screen` sends **synthetic** frames (a gradient, a bouncing box and a frame stamp of 64 black/white blocks that carries the frame number and a send timestamp), never the real screen, so tests need no screen permission and show no private content.
+
+### 6.1 Screen vectors
+```
+screen_offer:  {"codec":"h264","fps":30,"h":800,"sid":"55555555-5555-5555-5555-555555555555","t":"screen_offer","w":1280}
+frame: 0000006a7b22636f646563223a2268323634222c22667073223a33302c2268223a3830302c22736964223a2235353535353535352d353535352d353535352d353535352d353535353535353535353535222c2274223a2273637265656e5f6f66666572222c2277223a313238307d
+
+screen_accept: {"port":50001,"sid":"55555555-5555-5555-5555-555555555555","t":"screen_accept"}
+frame: 0000004f7b22706f7274223a35303030312c22736964223a2235353535353535352d353535352d353535352d353535352d353535353535353535353535222c2274223a2273637265656e5f616363657074227d
+
+keyframe_req:  {"sid":"55555555-5555-5555-5555-555555555555","t":"keyframe_req"}
+frame: 000000417b22736964223a2235353535353535352d353535352d353535352d353535352d353535353535353535353535222c2274223a226b65796672616d655f726571227d
+
+screen stream frame: keyframe, pts_us 0x0102030405060708, payload 00 00 00 01 65 88 84
+bytes: 0000001001010203040506070800000001658884
+```
 
 ## Implementation notes (settled in Phase 1)
 

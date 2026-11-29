@@ -12,10 +12,12 @@ public struct PairedDevice: Codable, Sendable, Equatable, Identifiable {
     public var receiveAudio: Bool
     /// Mixer volume for this device's stream, 0...1.
     public var volume: Double
+    /// Show this device's screen in a Mirror window when it offers a stream (default on).
+    public var receiveScreen: Bool
 
-    public init(id: String, name: String, kind: DeviceKind, fingerprint: String, autoAccept: Bool = true, receiveAudio: Bool = true, volume: Double = 1) {
+    public init(id: String, name: String, kind: DeviceKind, fingerprint: String, autoAccept: Bool = true, receiveAudio: Bool = true, volume: Double = 1, receiveScreen: Bool = true) {
         self.id = id; self.name = name; self.kind = kind; self.fingerprint = fingerprint; self.autoAccept = autoAccept
-        self.receiveAudio = receiveAudio; self.volume = volume
+        self.receiveAudio = receiveAudio; self.volume = volume; self.receiveScreen = receiveScreen
     }
 
     public init(from decoder: Decoder) throws {
@@ -24,7 +26,8 @@ public struct PairedDevice: Codable, Sendable, Equatable, Identifiable {
                   kind: try c.decode(DeviceKind.self, forKey: .kind), fingerprint: try c.decode(String.self, forKey: .fingerprint),
                   autoAccept: try c.decodeIfPresent(Bool.self, forKey: .autoAccept) ?? true,
                   receiveAudio: try c.decodeIfPresent(Bool.self, forKey: .receiveAudio) ?? true,
-                  volume: try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1)
+                  volume: try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1,
+                  receiveScreen: try c.decodeIfPresent(Bool.self, forKey: .receiveScreen) ?? true)
     }
 }
 
@@ -57,6 +60,12 @@ public struct PairedStore: Sendable {
     public func setReceiveAudio(id: String, _ value: Bool) throws {
         guard var d = device(id: id) else { return }
         d.receiveAudio = value
+        try upsert(d)
+    }
+
+    public func setReceiveScreen(id: String, _ value: Bool) throws {
+        guard var d = device(id: id) else { return }
+        d.receiveScreen = value
         try upsert(d)
     }
 

@@ -264,10 +264,10 @@ The single‑file `file_offer` stays for programmatic use. Quick Drop UI always 
 - **Verify:** play music in Apple Music/Safari → `orbit-sim listen` on a second Mac (or the same Mac with Move mode) plays it. Move mode silences the Mac speakers. Stopping the share restores normal audio. Revoking the permission shows the onboarding hint, with no crash.
 
 ### Phase 6: Screen mirroring, device → Mac
-**6.1 Decoder**: `Screen/ScreenReceiver.swift`: parse §3.6 frames → `CMVideoFormatDescriptionCreateFromH264ParameterSets` / HEVC variant → `CMSampleBuffer` → `AVSampleBufferDisplayLayer` (it does the hardware decode, so no manual VTDecompressionSession is needed). On decode failure, send `keyframe_req`.
+**6.1 Decoder**: `Screen/ScreenReceiver.swift`: parse §3.6 frames → `CMVideoFormatDescriptionCreateFromH264ParameterSets` → our own hardware `VTDecompressionSession` (so Debug can read pixels back) → decoded `CVPixelBuffer`s shown through an `AVSampleBufferDisplayLayer`. On decode failure or a missing SPS/PPS, drop to the next keyframe and send `keyframe_req`. The input queue is bounded. H.264 only for now.
 **6.2 Window**: `MirrorWindow`: resizable, aspect‑locked, title = device name, an always‑on‑top toggle, and FPS/latency in a debug overlay.
-**6.3 `orbit-sim screen`**: captures *its own* Mac screen with ScreenCaptureKit and encodes with VTCompressionSession (H.264, real‑time, `kVTCompressionPropertyKey_MaxFrameDelayCount = 0`). That's a good stand‑in for the Android encoder.
-- **Verify:** the sim's screen shows in a Mac window at ≥30 fps with <150 ms glass‑to‑glass (film both screens with a stopwatch on screen). Killing the sim closes the window cleanly.
+**6.3 `orbit-sim screen`**: sends **synthetic frames** (a moving gradient and box plus a machine-readable frame stamp: 32 blocks of frame number and 32 of a send timestamp), encoded with VTCompressionSession (H.264, real‑time, `kVTCompressionPropertyKey_MaxFrameDelayCount = 0`, no B-frames). It never captures a real screen, so there is no permission prompt and no private content on screen. That's a good stand‑in for the Android encoder.
+- **Verify:** the sim's synthetic video shows in a Mac window at ≥30 fps; the Debug stamp log gives fps, dropped frames and send→decode latency (target <100 ms; the real glass‑to‑glass check waits for the Android encoder). A corrupt frame triggers `keyframe_req` and decoding resumes. Killing the sim closes the window cleanly.
 - *Later, with the Android app:* touch/keyboard control from the Mac, done in Android with an AccessibilityService (`dispatchGesture`). Add a `input` control message then.
 
 ### Phase 7: Screen share, Mac → tablet

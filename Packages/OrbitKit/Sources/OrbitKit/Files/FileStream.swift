@@ -68,6 +68,17 @@ final class ByteStream: @unchecked Sendable { // NWConnection is thread-safe; no
         }
     }
 
+    /// Whatever bytes are available (1...`max`); throws at the end of the stream.
+    func readSome(max: Int = 1 << 18) async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: max) { data, _, _, error in
+                if let error { cont.resume(throwing: error) }
+                else if let data, !data.isEmpty { cont.resume(returning: data) }
+                else { cont.resume(throwing: TransferError.eof) }
+            }
+        }
+    }
+
     /// False only if more data arrives (the peer wrote more than it announced); a close or an error both count as the end.
     func atEnd() async -> Bool {
         (try? await read(exactly: 1)) == nil

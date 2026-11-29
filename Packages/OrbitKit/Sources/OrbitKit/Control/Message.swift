@@ -43,6 +43,7 @@ public enum Message: Codable, Equatable, Sendable {
     case screenOffer(sid: String, codec: String, w: Int, h: Int, fps: Int)
     case screenAccept(sid: String, port: Int)
     case screenStop(sid: String)
+    case keyframeReq(sid: String)
     case unpair
     case error(code: String, msg: String)
     case unknown
@@ -83,6 +84,7 @@ public enum Message: Codable, Equatable, Sendable {
                                                  fps: try c.decode(Int.self, forKey: .fps))
         case "screen_accept": self = .screenAccept(sid: try c.decode(String.self, forKey: .sid), port: try c.decode(Int.self, forKey: .port))
         case "screen_stop": self = .screenStop(sid: try c.decode(String.self, forKey: .sid))
+        case "keyframe_req": self = .keyframeReq(sid: try c.decode(String.self, forKey: .sid))
         case "unpair": self = .unpair
         case "error": self = .error(code: try c.decode(String.self, forKey: .code), msg: try c.decode(String.self, forKey: .msg))
         default: self = .unknown
@@ -122,6 +124,7 @@ public enum Message: Codable, Equatable, Sendable {
             try c.encode(w, forKey: .w); try c.encode(h, forKey: .h); try c.encode(fps, forKey: .fps)
         case let .screenAccept(sid, port): try c.encode("screen_accept", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(port, forKey: .port)
         case let .screenStop(sid): try c.encode("screen_stop", forKey: .t); try c.encode(sid, forKey: .sid)
+        case let .keyframeReq(sid): try c.encode("keyframe_req", forKey: .t); try c.encode(sid, forKey: .sid)
         case .unpair: try c.encode("unpair", forKey: .t)
         case let .error(code, msg): try c.encode("error", forKey: .t); try c.encode(code, forKey: .code); try c.encode(msg, forKey: .msg)
         case .unknown: try c.encode("unknown", forKey: .t)
@@ -132,6 +135,13 @@ public enum Message: Codable, Equatable, Sendable {
     public var isFileMessage: Bool {
         switch self {
         case .fileOffer, .fileAccept, .fileReject, .fileDone, .dropOffer, .dropAccept, .dropDecline, .dropDone: true
+        default: false
+        }
+    }
+
+    public var isScreenMessage: Bool {
+        switch self {
+        case .screenOffer, .screenAccept, .screenStop, .keyframeReq: true
         default: false
         }
     }

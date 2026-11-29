@@ -29,6 +29,8 @@ public final class DeviceHub {
     private let store: PairedStore
     public let receiver: FileReceiver
     public let audio: AudioReceiver
+    /// Device-to-Mac screen mirroring.
+    public let screen: ScreenReceiver
     /// Mac-to-device audio.
     public let tx: AudioSender
     /// `hello` caps of each online device.
@@ -60,6 +62,7 @@ public final class DeviceHub {
         receiver = FileReceiver(identity: identity, store: store, destination: destination)
         sender = FileSender(identity: identity, store: store)
         audio = AudioReceiver(mixer: mixer, store: store)
+        screen = ScreenReceiver(identity: identity, store: store)
         tx = AudioSender(mode: audioMode, makeSource: capture)
         paired = store.devices
     }
@@ -213,6 +216,12 @@ public final class DeviceHub {
         paired = store.devices
     }
 
+    public func setReceiveScreen(id: String, _ value: Bool) {
+        try? store.setReceiveScreen(id: id, value)
+        paired = store.devices
+        if !value { screen.teardown(peerID: id, reason: "accept screen turned off") }
+    }
+
     public func setVolume(id: String, _ value: Double) {
         audio.setVolume(id: id, value)
         paired = store.devices
@@ -234,6 +243,7 @@ public final class DeviceHub {
         paired = store.devices
         audio.teardown(peerID: id, reason: "unpaired", notify: false)
         tx.stop(peerID: id, reason: "unpaired", notify: false)
+        screen.teardown(peerID: id, reason: "unpaired")
         // Give the unpair frame a moment to flush before dropping the connection.
         if let c = connections[id] { Task { try? await Task.sleep(for: .milliseconds(200)); c.cancel() } }
     }
@@ -253,7 +263,7 @@ public final class DeviceHub {
     // MARK: Connections
 
     private func accept(_ nw: NWConnection) {
-        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file"]))
+        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file", "screen_rx"]))
         conn.start()
         Task { await run(conn) }
     }
@@ -308,10 +318,12 @@ public final class DeviceHub {
                     if route.receiver { audio.handle(m, peerID: id, peerHost: conn.remoteHost, owner: conn) { conn.send($0) } }
                     if route.sender { tx.handle(m, peerID: id) }
                 }
+            case .message(let m) where m.isScreenMessage:
+                if let id = state.authenticatedID { screen.handle(m, peerID: id, owner: conn) { conn.send($0) } }
             case .message(let other):
                 log.debug("unhandled message \(String(describing: other), privacy: .public)")
             case .closed(let reason):
-                if let id = state.authenticatedID { audio.connectionClosed(peerID: id, owner: conn); tx.connectionClosed(peerID: id, owner: conn) }
+                if let id = state.authenticatedID { audio.connectionClosed(peerID: id, owner: conn); tx.connectionClosed(peerID: id, owner: conn); screen.connectionClosed(peerID: id, owner: conn) }
                 if let id = state.authenticatedID, connections[id] === conn {
                     connections[id] = nil
                     online.remove(id)
