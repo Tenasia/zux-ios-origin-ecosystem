@@ -128,7 +128,7 @@ public final class AudioReceiver {
             mixer.addStream(id: peerID, jitter: jitter, volume: Float(peer.volume))
             s.watchdog = Task { [weak self, idle = idleTimeout] in
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(250))
+                    try? await Task.sleep(for: .milliseconds(100))
                     let silent = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- s.lastPacket.load(ordering: .relaxed)) / 1e9
                     if silent > idle { self?.teardown(peerID: peerID, reason: "no packets for \(Int(idle)) s", notify: true); return }
                 }

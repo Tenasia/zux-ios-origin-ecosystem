@@ -138,7 +138,7 @@ public enum Message: Codable, Equatable, Sendable {
 
     public var isAudioMessage: Bool {
         switch self {
-        case .audioOffer, .audioStop: true
+        case .audioOffer, .audioAccept, .audioStop: true
         default: false
         }
     }
