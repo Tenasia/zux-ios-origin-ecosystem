@@ -40,6 +40,7 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.activity.compose)
     implementation(libs.core.ktx)
+    implementation(project(":protocol"))
     implementation(libs.serialization.json)
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test.junit)
