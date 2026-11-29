@@ -41,8 +41,7 @@ jobs:
         run: |
           xcodebuild archive -project Orbit.xcodeproj -scheme Orbit -configuration Release \
             -archivePath build/Orbit.xcarchive -derivedDataPath build \
-            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="$IDENTITY" DEVELOPMENT_TEAM="" \
-            ENABLE_HARDENED_RUNTIME=YES \
+            CODE_SIGNING_ALLOWED=NO \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD"
           mkdir -p dist
           cp -R build/Orbit.xcarchive/Products/Applications/Orbit.app dist/Orbit.app
