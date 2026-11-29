@@ -108,6 +108,35 @@ func findPeer(timeout: Double, where predicate: @escaping @Sendable (DiscoveredP
     }
 }
 
+/// Browses for the paired Mac for as long as the process runs.
+@MainActor final class HostWatcher {
+    private let hostID: String
+    private let browser = Browser(ignoringID: deviceID)
+    private(set) var peer: DiscoveredPeer?
+    /// Bumped each time the Mac's service shows up after being absent.
+    private(set) var appearances = 0
+
+    init(hostID: String) {
+        self.hostID = hostID
+        browser.start()
+        let stream = browser.peers, errors = browser.errors
+        Task { for await e in errors { log("browse error: \(e)") } }
+        Task { for await peers in stream { self.update(peers.first { $0.id == hostID }) } }
+    }
+
+    private func update(_ found: DiscoveredPeer?) {
+        if found != nil && peer == nil { appearances += 1; log("Bonjour: \(found!.name) appeared") }
+        if found == nil && peer != nil { log("Bonjour: Mac service gone") }
+        peer = found
+    }
+
+    func waitForPeer(timeout: Double) async -> DiscoveredPeer? {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while peer == nil && ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(100)) }
+        return peer
+    }
+}
+
 func open(_ peer: DiscoveredPeer, accept: @escaping @Sendable (Data) -> Bool) -> PeerConnection {
     let nw = NWConnection(to: peer.endpoint, using: TLS.parameters(identity: identity, accept: accept))
     let conn = PeerConnection(connection: nw, hello: hello)
@@ -161,25 +190,44 @@ guard let mac = await findPeer(timeout: 10, where: { $0.kind == .mac && (wantedM
     }
 
 case "connect":
+    // The reference client loop (PROTOCOL.md "Reconnecting"): browse continuously, reconnect with backoff, and
+    // reconnect at once when Bonjour shows the Mac again.
     guard let host = store.devices.first else { die("not paired; run `orbit-sim --name \(name) pair --code ...` first") }
+    let watcher = HostWatcher(hostID: host.id)
+    var backoff = Backoff()
+    var onlineFor: TimeInterval = 0, attempt = 0
     while true {
+        if attempt > 0 {
+            let delay = backoff.next(afterOnline: onlineFor), seen = watcher.appearances
+            log("reconnect attempt \(attempt) in \(String(format: "%.1f", delay)) s")
+            let deadline = ContinuousClock.now + .seconds(delay)
+            while ContinuousClock.now < deadline && watcher.appearances == seen { try? await Task.sleep(for: .milliseconds(100)) }
+            if watcher.appearances != seen { log("Bonjour shows \(host.name) again; reconnecting now") }
+        }
+        attempt += 1
+        onlineFor = 0
         log("looking for \(host.name) (\(host.id))")
-        guard let peer = await findPeer(timeout: 10, where: { $0.id == host.id }) else { log("not found, retrying"); continue }
+        guard let peer = await watcher.waitForPeer(timeout: 10) else { log("\(host.name) not found"); continue }
         let conn = open(peer) { fp in // pinned
             if fp.hex == host.fingerprint { return true }
             log("REFUSED: \(host.name)'s certificate (\(fp.hex.prefix(16))…) does not match the pinned fingerprint")
             exit(2)
         }
+        var onlineSince: ContinuousClock.Instant?
+        let giveUp = Task { try? await Task.sleep(for: .seconds(10)); if onlineSince == nil { log("no hello within 10 s"); conn.cancel() } }
         for await event in conn.events {
             switch event {
             case .ready: log("TLS up, certificate matches pin")
-            case .message(.hello): log("ONLINE: \(host.name) accepted us")
+            case .message(.hello): onlineSince = .now; log("ONLINE: \(host.name) accepted us")
             case .message(.unpair): log("host unpaired us"); try? store.remove(id: host.id); exit(0)
             case .message(let m): log("message: \(m)")
-            case .closed(let reason): log("OFFLINE: \(reason)")
+            case .closed(let reason):
+                if let since = onlineSince { onlineFor = Double((ContinuousClock.now - since).components.seconds) }
+                log("OFFLINE: \(reason) (was online \(Int(onlineFor)) s)")
             }
         }
-        try? await Task.sleep(for: .seconds(1))
+        giveUp.cancel()
+        if onlineSince != nil { attempt = 1 } // it was up: the next try is a reconnect, with the backoff rules
     }
 
 case "send":

@@ -36,6 +36,17 @@ public final class DeviceHub {
     private var connections: [String: PeerConnection] = [:]
     private var advertiser: Advertiser?
     private var browser: Browser?
+    /// "stopped", "starting", "ready", "waiting: …", "failed: …" or "cancelled".
+    public private(set) var listenerState = "stopped"
+    /// Last network path seen by the monitor, e.g. "satisfied [en0]".
+    public private(set) var lastPath = "unknown"
+    private var listenerGeneration = 0
+    private var restartPending = false
+    private var listenerBackoff = Backoff()
+    private var listenerReadySince: Date?
+    private var pathMonitor: NWPathMonitor?
+    private var lastInterfaces: [String]?
+    private var lastSatisfied = true
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "hub")
 
     public init(identity: Identity, deviceID: String, deviceName: String, store: PairedStore = PairedStore(),
@@ -48,23 +59,109 @@ public final class DeviceHub {
     }
 
     public func start() async {
-        let store = store, open = pairingOpen
-        let params = TLS.parameters(identity: identity) { fp in
-            open.withLock { $0 } || store.devices.contains { $0.fingerprint == fp.hex }
-        }
-        do {
-            let adv = try Advertiser(parameters: params, info: DeviceInfo(id: deviceID, name: deviceName, kind: .mac, fingerprintHex: identity.fingerprintHex))
-            advertiser = adv
-            port = try await adv.start()
-            log.notice("listening on port \(self.port ?? 0, privacy: .public) as \(self.deviceID, privacy: .public)")
-            Task { for await c in adv.connections { self.accept(c) } }
-        } catch { noteDenial(error); fail("listener: \(error)") }
+        await startListener(reason: "start")
+        startPathMonitor()
 
         let b = Browser(ignoringID: deviceID)
         browser = b
         b.start()
         Task { for await peers in b.peers { self.discovered = peers } }
         Task { for await e in b.errors { self.noteDenial(e); self.fail("discovery: \(e)") } }
+    }
+
+    // MARK: Listener resilience
+
+    /// (Re)starts the control listener and its Bonjour advertisement on the same port when possible (else any free port).
+    /// A newer call supersedes an older one, and the old listener is cancelled; established connections are untouched.
+    private func startListener(reason: String) async {
+        listenerGeneration += 1
+        restartPending = false
+        let gen = listenerGeneration
+        advertiser?.stop(); advertiser = nil
+        listenerState = "starting"
+        log.notice("listener starting (\(reason, privacy: .public)), preferred port \(self.port.map(String.init) ?? "any", privacy: .public)")
+        let store = store, open = pairingOpen
+        let params = TLS.parameters(identity: identity) { fp in
+            open.withLock { $0 } || store.devices.contains { $0.fingerprint == fp.hex }
+        }
+        params.allowLocalEndpointReuse = true
+        let info = DeviceInfo(id: deviceID, name: deviceName, kind: .mac, fingerprintHex: identity.fingerprintHex)
+        for preferred in (port.map { [Optional($0), nil] } ?? [nil]) {
+            var attempt: Advertiser?
+            do {
+                let adv = try Advertiser(parameters: params, info: info, port: preferred.flatMap { NWEndpoint.Port(rawValue: $0) })
+                attempt = adv
+                advertiser = adv
+                let bound = try await adv.start()
+                guard gen == listenerGeneration else { adv.stop(); return }
+                port = bound
+                listenerState = "ready"
+                listenerReadySince = Date()
+                localNetworkDenied = false
+                if lastError?.hasPrefix("listener") == true { lastError = nil }
+                log.notice("listening on port \(bound, privacy: .public) as \(self.deviceID, privacy: .public)")
+                Task { for await c in adv.connections { self.accept(c) } }
+                Task { for await s in adv.states { self.listenerStateChanged(s, generation: gen) } }
+                return
+            } catch {
+                attempt?.stop()
+                guard gen == listenerGeneration else { return }
+                noteDenial(error)
+                fail("listener: \(error)")
+                listenerState = "failed: \(error)"
+            }
+        }
+        scheduleRestart(reason: "start failed")
+    }
+
+    private func listenerStateChanged(_ state: NWListener.State, generation: Int) {
+        guard generation == listenerGeneration else { return }
+        log.notice("listener state \(String(describing: state), privacy: .public)")
+        switch state {
+        case .ready: listenerState = "ready"
+        case .waiting(let e): listenerState = "waiting: \(e)"; noteDenial(e)
+        case .failed(let e): listenerState = "failed: \(e)"; noteDenial(e); scheduleRestart(reason: "listener failed")
+        case .cancelled: listenerState = "cancelled"; scheduleRestart(reason: "listener cancelled")
+        default: break
+        }
+    }
+
+    /// Restart after 1, 2, 4 … 30 s (see `Backoff`); a restart for any other reason supersedes the wait.
+    private func scheduleRestart(reason: String) {
+        guard !restartPending else { return }
+        restartPending = true
+        let online = listenerReadySince.map { Date().timeIntervalSince($0) } ?? 0
+        listenerReadySince = nil
+        let delay = listenerBackoff.next(afterOnline: online), gen = listenerGeneration
+        log.notice("listener restart in \(delay, format: .fixed(precision: 1), privacy: .public) s (\(reason, privacy: .public))")
+        Task {
+            try? await Task.sleep(for: .seconds(delay))
+            if gen == listenerGeneration { await startListener(reason: "backoff after \(reason)") }
+        }
+    }
+
+    private func startPathMonitor() {
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let interfaces = path.availableInterfaces.map(\.name).sorted(), satisfied = path.status == .satisfied
+            Task { @MainActor in self?.pathChanged(satisfied: satisfied, interfaces: interfaces) }
+        }
+        monitor.start(queue: DispatchQueue(label: "orbit.path"))
+    }
+
+    /// Network path update. Restarts the listener and advertisement when connectivity is back or the interfaces changed
+    /// (the old registration may point at a gone network), or when the listener is not running. Internal to the hub
+    /// except for the debug hook that replays an interface change.
+    public func pathChanged(satisfied: Bool, interfaces: [String]) {
+        let first = lastInterfaces == nil
+        let changed = satisfied != lastSatisfied || interfaces != lastInterfaces
+        lastSatisfied = satisfied; lastInterfaces = interfaces
+        lastPath = "\(satisfied ? "satisfied" : "unsatisfied") [\(interfaces.joined(separator: ","))]"
+        log.notice("network path \(self.lastPath, privacy: .public) changed=\(changed, privacy: .public) listener=\(self.listenerState, privacy: .public)")
+        let notReady = listenerState != "ready"
+        guard satisfied, first ? notReady : (changed || notReady) else { return }
+        Task { await startListener(reason: "network path change") }
     }
 
     // MARK: Pairing

@@ -24,33 +24,42 @@ public struct DiscoveredPeer: Sendable, Equatable, Identifiable {
 }
 
 /// Listens for control connections and advertises `_orbit._tcp` with the TXT record.
-public final class Advertiser: @unchecked Sendable { // NWListener is thread-safe; the only mutable state is the stream continuation
+public final class Advertiser: @unchecked Sendable { // NWListener is thread-safe; the only mutable state is the stream continuations
     public let connections: AsyncStream<NWConnection>
+    /// Listener states after `start()` (only the newest is kept); finishes when cancelled.
+    public let states: AsyncStream<NWListener.State>
+    private let connectionsCont: AsyncStream<NWConnection>.Continuation
+    private let statesCont: AsyncStream<NWListener.State>.Continuation
     private let listener: NWListener
     private let queue = DispatchQueue(label: "orbit.advertiser")
 
-    /// `info == nil` listens without advertising (tests).
-    public init(parameters: NWParameters, info: DeviceInfo?) throws {
-        listener = try NWListener(using: parameters)
+    /// `info == nil` listens without advertising (tests). `port == nil` takes any free port.
+    public init(parameters: NWParameters, info: DeviceInfo?, port: NWEndpoint.Port? = nil) throws {
+        listener = try port.map { try NWListener(using: parameters, on: $0) } ?? NWListener(using: parameters)
         if let info {
             listener.service = NWListener.Service(name: info.name, type: orbitServiceType, txtRecord: info.txtRecord)
         }
-        let (stream, continuation) = AsyncStream<NWConnection>.makeStream()
-        connections = stream
+        (connections, connectionsCont) = AsyncStream<NWConnection>.makeStream()
+        (states, statesCont) = AsyncStream<NWListener.State>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let continuation = connectionsCont, statesCont = statesCont
         listener.newConnectionHandler = { continuation.yield($0) }
-        listener.stateUpdateHandler = { if case .cancelled = $0 { continuation.finish() } }
+        listener.stateUpdateHandler = { if case .cancelled = $0 { continuation.finish(); statesCont.finish() } }
     }
 
-    /// Starts listening and returns the OS-assigned port once ready.
+    /// Starts listening and returns the OS-assigned port once ready. Throws if it fails, waits or is cancelled first.
     public func start() async throws -> UInt16 {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<UInt16, Error>) in
             let once = OnceBox(cont)
+            let connectionsCont = connectionsCont, statesCont = statesCont
             listener.stateUpdateHandler = { [listener] state in
                 switch state {
                 case .ready: once.resume(.success(listener.port?.rawValue ?? 0))
                 case .failed(let e), .waiting(let e): once.resume(.failure(e))
+                case .cancelled: once.resume(.failure(CancellationError()))
                 default: break
                 }
+                statesCont.yield(state)
+                if case .cancelled = state { connectionsCont.finish(); statesCont.finish() }
             }
             listener.start(queue: queue)
         }

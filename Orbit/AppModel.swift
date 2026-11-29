@@ -275,6 +275,13 @@ final class AppModel: TransferDelegate {
     private func setUpAudioDebug(_ hub: DeviceHub) {
         let mixer = hub.audio.mixer
         if CommandLine.arguments.contains("--mute-output") { mixer.masterVolume = 0 }
+        // `orbit.debug.path.changed` replays an interface change through the same handler NWPathMonitor drives (no network is touched).
+        var simulated = 0
+        Self.onDarwinNotification("orbit.debug.path.changed") { [weak self] in
+            simulated += 1
+            self?.log.notice("DEBUG simulated network path change #\(simulated)")
+            hub.pathChanged(satisfied: true, interfaces: ["debug\(simulated)"])
+        }
         if let path = Self.debugArgument("--record-mix=") {
             do { try mixer.startRecording(to: URL(filePath: path)); log.notice("DEBUG recording the mix to \(path, privacy: .public)") }
             catch { log.error("DEBUG record-mix failed: \(error.localizedDescription, privacy: .public)") }

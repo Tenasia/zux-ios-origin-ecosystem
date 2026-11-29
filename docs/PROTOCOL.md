@@ -115,6 +115,18 @@ New TLS connection to `port`: frames of `[u32 len][u8 type: 0=config(SPS/PPS/VPS
 - **Malformed frames.** A frame whose JSON cannot be decoded is ignored. A length above 1 MiB closes the connection.
 - **JSON.** Decoders must accept any key order and ignore unknown keys. The reference encoder sorts keys (used by the vectors below).
 
+## Reconnecting
+
+The Mac only listens, so the device side owns reconnection. Reference implementation: `orbit-sim connect`; delay policy: `Backoff` in OrbitKit.
+
+- **Browse continuously** for `_orbit._tcp` while the app runs (not only when disconnected), and track whether the paired Mac's `id` is present.
+- **On disconnect** (TLS closed, ping timeout, or no `hello` within 10 s of connecting), wait, then resolve the Mac's current service endpoint and connect again. The Mac's port can change between runs, so never cache it.
+- **Delays** 1, 2, 4, 8, 16, then 30 s for every further attempt, each multiplied by a random factor in 0.8...1.2 (jitter) and capped at 30 s.
+- **Reset** the sequence to 1 s once a connection has stayed online for at least 30 s. A connection that drops sooner keeps counting up.
+- **Skip the wait** when the Mac's service disappears from Bonjour and then appears again: reconnect immediately (the Mac restarted or changed network). Also reconnect immediately on a local network change if the platform reports one.
+- **Otherwise never retry faster** than the schedule, never open a second control connection while one is up, and stop for good on `unpair` or a certificate that does not match the pinned fingerprint.
+- The Mac does its own part: it restarts its listener and Bonjour advertisement after any listener failure (backoff 1 to 30 s) and when the network path changes, keeping the same port when it can. Established connections are not touched by a restart.
+
 ## Test vectors
 
 Frames are hex of `[u32 BE length][UTF-8 JSON]`.
