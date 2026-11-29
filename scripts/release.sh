@@ -24,14 +24,14 @@ if [ "$IDENTITY" != "-" ]; then
 fi
 
 echo "==> Orbit $VERSION (build $BUILD)"
-rm -rf build/Orbit.xcarchive dist && mkdir -p dist
+rm -rf build.noindex/Orbit.xcarchive dist.noindex && mkdir -p dist.noindex
 xcodegen generate
 # Archive unsigned: xcodebuild may reject an untrusted self-signed identity; we sign below.
 xcodebuild archive -project Orbit.xcodeproj -scheme Orbit -configuration Release \
-  -archivePath build/Orbit.xcarchive -derivedDataPath build -quiet \
+  -archivePath build.noindex/Orbit.xcarchive -derivedDataPath build.noindex -quiet \
   CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD"
-APP=dist/Orbit.app
-cp -R build/Orbit.xcarchive/Products/Applications/Orbit.app "$APP"
+APP=dist.noindex/Orbit.app
+cp -R build.noindex/Orbit.xcarchive/Products/Applications/Orbit.app "$APP"
 
 echo "==> Signing (inside-out)"
 sign() { codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$@"; }
@@ -44,13 +44,13 @@ sign --entitlements Orbit/Orbit.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
 
 echo "==> Packaging"
-ZIP="dist/Orbit-$VERSION.zip"; DMG="dist/Orbit-$VERSION.dmg"
+ZIP="dist.noindex/Orbit-$VERSION.zip"; DMG="dist.noindex/Orbit-$VERSION.dmg"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 STAGE="$(mktemp -d)"; cp -R "$APP" "$STAGE/"; ln -s /Applications "$STAGE/Applications"  # drag target
 hdiutil create -quiet -volname Orbit -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 
 echo "==> Sparkle signature"
-SIGN_UPDATE="$(find build/SourcePackages/artifacts -name sign_update -type f | head -1)"
+SIGN_UPDATE="$(find build.noindex/SourcePackages/artifacts -name sign_update -type f | head -1)"
 if [ -n "${SPARKLE_ED_PRIVATE_KEY:-}" ]; then
   SIG_ATTRS="$(echo "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - "$ZIP")"
 else

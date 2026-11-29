@@ -6,7 +6,7 @@ Private macOS menu-bar hub for sharing audio, files and screens with my Android 
 Requires Xcode 16+ and `brew install xcodegen`.
 ```
 xcodegen generate
-xcodebuild -project Orbit.xcodeproj -scheme Orbit -configuration Debug -derivedDataPath build build
+xcodebuild -project Orbit.xcodeproj -scheme Orbit -configuration Debug -derivedDataPath build.noindex build
 swift test --package-path Packages/OrbitKit
 scripts/build.sh <version> <build>   # Release build with injected version
 ```

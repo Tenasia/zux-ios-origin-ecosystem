@@ -20,7 +20,7 @@ Keychain Access -> Certificate Assistant -> Create a Certificate...
 ## 3. Sparkle keys
 Build once so the Sparkle tools are fetched, then:
 ```
-SPARKLE_BIN=$(find build/SourcePackages/artifacts -name generate_keys -type f | head -1)
+SPARKLE_BIN=$(find build.noindex/SourcePackages/artifacts -name generate_keys -type f | head -1)
 "$SPARKLE_BIN"                 # creates the key in your login Keychain, prints the public key
 "$SPARKLE_BIN" -x sparkle_private.key   # exports the private key
 ```

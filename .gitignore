@@ -1,5 +1,5 @@
 .DS_Store
-build/
+build.noindex/
 DerivedData/
 .build/
 .swiftpm/
@@ -7,4 +7,4 @@ xcuserdata/
 *.xcodeproj
 *.p12
 *.p8
-dist/
+dist.noindex/
