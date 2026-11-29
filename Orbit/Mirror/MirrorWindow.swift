@@ -73,6 +73,8 @@ final class MirrorView: NSView, @unchecked Sendable {
         let stats = NSButton(checkboxWithTitle: "Stats", target: self, action: #selector(toggleStats(_:)))
         stats.state = showOverlay ? .on : .off
         let stack = NSStackView(views: [pin, stats]); stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        stack.frame.size = stack.fittingSize // titlebar accessories are laid out from the view's frame, not constraints
         let accessory = NSTitlebarAccessoryViewController()
         accessory.view = stack; accessory.layoutAttribute = .trailing
         window.addTitlebarAccessoryViewController(accessory)
