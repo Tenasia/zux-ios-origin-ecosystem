@@ -46,7 +46,8 @@ codesign --verify --deep --strict "$APP"
 echo "==> Packaging"
 ZIP="dist/Orbit-$VERSION.zip"; DMG="dist/Orbit-$VERSION.dmg"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
-hdiutil create -quiet -volname Orbit -srcfolder "$APP" -ov -format UDZO "$DMG"
+STAGE="$(mktemp -d)"; cp -R "$APP" "$STAGE/"; ln -s /Applications "$STAGE/Applications"  # drag target
+hdiutil create -quiet -volname Orbit -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 
 echo "==> Sparkle signature"
 SIGN_UPDATE="$(find build/SourcePackages/artifacts -name sign_update -type f | head -1)"
