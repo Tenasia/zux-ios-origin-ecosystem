@@ -8,16 +8,23 @@ public struct PairedDevice: Codable, Sendable, Equatable, Identifiable {
     public var fingerprint: String
     /// Accept incoming drops from this device without asking (default on).
     public var autoAccept: Bool
+    /// Play this device's audio on the Mac when it offers a stream (default on).
+    public var receiveAudio: Bool
+    /// Mixer volume for this device's stream, 0...1.
+    public var volume: Double
 
-    public init(id: String, name: String, kind: DeviceKind, fingerprint: String, autoAccept: Bool = true) {
+    public init(id: String, name: String, kind: DeviceKind, fingerprint: String, autoAccept: Bool = true, receiveAudio: Bool = true, volume: Double = 1) {
         self.id = id; self.name = name; self.kind = kind; self.fingerprint = fingerprint; self.autoAccept = autoAccept
+        self.receiveAudio = receiveAudio; self.volume = volume
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(id: try c.decode(String.self, forKey: .id), name: try c.decode(String.self, forKey: .name),
                   kind: try c.decode(DeviceKind.self, forKey: .kind), fingerprint: try c.decode(String.self, forKey: .fingerprint),
-                  autoAccept: try c.decodeIfPresent(Bool.self, forKey: .autoAccept) ?? true)
+                  autoAccept: try c.decodeIfPresent(Bool.self, forKey: .autoAccept) ?? true,
+                  receiveAudio: try c.decodeIfPresent(Bool.self, forKey: .receiveAudio) ?? true,
+                  volume: try c.decodeIfPresent(Double.self, forKey: .volume) ?? 1)
     }
 }
 
@@ -44,6 +51,18 @@ public struct PairedStore: Sendable {
     public func setAutoAccept(id: String, _ value: Bool) throws {
         guard var d = device(id: id) else { return }
         d.autoAccept = value
+        try upsert(d)
+    }
+
+    public func setReceiveAudio(id: String, _ value: Bool) throws {
+        guard var d = device(id: id) else { return }
+        d.receiveAudio = value
+        try upsert(d)
+    }
+
+    public func setVolume(id: String, _ value: Double) throws {
+        guard var d = device(id: id) else { return }
+        d.volume = min(1, max(0, value))
         try upsert(d)
     }
 

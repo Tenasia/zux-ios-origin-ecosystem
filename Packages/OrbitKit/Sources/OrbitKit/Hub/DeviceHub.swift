@@ -26,6 +26,7 @@ public final class DeviceHub {
     private let identity: Identity
     private let store: PairedStore
     public let receiver: FileReceiver
+    public let audio: AudioReceiver
     private let sender: FileSender
     private var session = PairingSession()
     private var pairingGeneration = 0
@@ -36,10 +37,11 @@ public final class DeviceHub {
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "hub")
 
     public init(identity: Identity, deviceID: String, deviceName: String, store: PairedStore = PairedStore(),
-                destination: @escaping @Sendable () -> URL = { TransferSettings.destination() }) {
+                destination: @escaping @Sendable () -> URL = { TransferSettings.destination() }, mixer: AudioMixer = AudioMixer()) {
         self.identity = identity; self.deviceID = deviceID; self.deviceName = deviceName; self.store = store
         receiver = FileReceiver(identity: identity, store: store, destination: destination)
         sender = FileSender(identity: identity, store: store)
+        audio = AudioReceiver(mixer: mixer, store: store)
         paired = store.devices
     }
 
@@ -105,6 +107,7 @@ public final class DeviceHub {
         connections[id]?.send(.unpair)
         try? store.remove(id: id)
         paired = store.devices
+        audio.teardown(peerID: id, reason: "unpaired", notify: false)
         // Give the unpair frame a moment to flush before dropping the connection.
         if let c = connections[id] { Task { try? await Task.sleep(for: .milliseconds(200)); c.cancel() } }
     }
@@ -124,7 +127,7 @@ public final class DeviceHub {
     // MARK: Connections
 
     private func accept(_ nw: NWConnection) {
-        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: []))
+        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file"]))
         conn.start()
         Task { await run(conn) }
     }
@@ -172,9 +175,12 @@ public final class DeviceHub {
                 }
             case .message(let m) where m.isFileMessage:
                 if let id = state.authenticatedID { receiver.handle(m, peerID: id, via: conn); sender.handle(m) }
+            case .message(let m) where m.isAudioMessage:
+                if let id = state.authenticatedID { audio.handle(m, peerID: id, peerHost: conn.remoteHost, owner: conn) { conn.send($0) } }
             case .message(let other):
                 log.debug("unhandled message \(String(describing: other), privacy: .public)")
             case .closed(let reason):
+                if let id = state.authenticatedID { audio.connectionClosed(peerID: id, owner: conn) }
                 if let id = state.authenticatedID, connections[id] === conn {
                     connections[id] = nil
                     online.remove(id)

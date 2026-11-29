@@ -136,6 +136,13 @@ public enum Message: Codable, Equatable, Sendable {
         }
     }
 
+    public var isAudioMessage: Bool {
+        switch self {
+        case .audioOffer, .audioStop: true
+        default: false
+        }
+    }
+
     /// JSON with sorted keys, so the bytes are deterministic (golden vectors).
     public func jsonData() throws -> Data {
         let e = JSONEncoder()

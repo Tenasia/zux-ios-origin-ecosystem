@@ -161,7 +161,9 @@ final class StreamPlayer: @unchecked Sendable { // render-thread state is only t
         removeStream(id: id)
         jitter.setPreset(ms: latencyMs)
         let player = StreamPlayer(buffer: jitter)
-        let node = AVAudioSourceNode(format: format) { [player] _, _, frames, list in player.render(frames: Int(frames), list) }
+        let node = AVAudioSourceNode(format: format) { @Sendable [player] _, _, frames, list in // @Sendable: must not inherit the main actor
+            player.render(frames: Int(frames), list)
+        }
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
         streams[id] = Stream(node: node, player: player, jitter: jitter)
@@ -245,9 +247,9 @@ final class StreamPlayer: @unchecked Sendable { // render-thread state is only t
 
     /// Writes what the main mixer outputs (before the master volume) to a CAF file. For verification only.
     public func startRecording(to url: URL) throws {
-        let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        nonisolated(unsafe) let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         recording = file
-        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in try? file.write(from: buffer) }
+        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 4096, format: format) { @Sendable buffer, _ in try? file.write(from: buffer) }
         startEngine()
     }
 
