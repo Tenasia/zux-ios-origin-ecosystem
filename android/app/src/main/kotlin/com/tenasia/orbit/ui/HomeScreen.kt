@@ -67,7 +67,7 @@ fun HomeScreen(hub: Hub, header: @Composable () -> Unit, onScan: () -> Unit, onS
         if (nearby.isEmpty()) Text("Searching. On the Mac, open Orbit and choose Pair.")
         for (p in nearby) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(p.name, Modifier.weight(1f))
+                Column(Modifier.weight(1f)) { Text(p.name); Text("id ${p.id.take(8)}") } // two Macs can share a name
                 Button(onClick = { dialog = Dialog.Choose(p) }) { Text("Pair") }
             }
         }

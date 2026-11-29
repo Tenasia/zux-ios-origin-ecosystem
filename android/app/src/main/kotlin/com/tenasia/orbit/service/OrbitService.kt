@@ -14,6 +14,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.tenasia.orbit.MainActivity
+import com.tenasia.orbit.R
 import com.tenasia.orbit.orbit
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -53,7 +54,7 @@ class OrbitService : Service() {
 
     private fun notification(text: String): Notification =
         NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_orbit)
             .setContentTitle("Orbit").setContentText(text)
             .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
