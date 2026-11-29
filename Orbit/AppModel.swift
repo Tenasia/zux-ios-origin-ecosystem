@@ -33,7 +33,9 @@ final class AppModel: TransferDelegate {
     private(set) var pendingURLs: [URL] = []
     private(set) var notice: String?
     @ObservationIgnored private var servicesProvider: ServicesProvider?
+    @ObservationIgnored private let notifier = Notifier()
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "app")
+    private let dropLog = Logger(subsystem: "com.tenasia.orbit", category: "drop")
 
     init() {
         do {
@@ -46,6 +48,7 @@ final class AppModel: TransferDelegate {
         }
         guard let hub else { return }
         hub.receiver.delegate = self
+        notifier.requestAuthorization()
         servicesProvider = ServicesProvider(model: self)
         NSApplication.shared.servicesProvider = servicesProvider
         Task {
@@ -137,7 +140,22 @@ final class AppModel: TransferDelegate {
     // MARK: TransferDelegate
 
     func decide(_ drop: IncomingDrop) async -> DropDecision {
-        paired.first { $0.id == drop.peerID }?.autoAccept == true ? .autoAccept : .decline
+        let decision = await decision(for: drop)
+        dropLog.notice("drop \(drop.id, privacy: .public) from \(drop.peerName, privacy: .public) (\(drop.title, privacy: .public)): \(String(describing: decision), privacy: .public)")
+        return decision
+    }
+
+    private func decision(for drop: IncomingDrop) async -> DropDecision {
+        #if DEBUG
+        switch Self.debugArgument("--drop-policy=") { // overrides the person's decision, for scripted verification
+        case "accept": return .accept
+        case "decline": return .decline
+        case "ask": return await notifier.ask(drop)
+        default: break
+        }
+        #endif
+        if paired.first(where: { $0.id == drop.peerID })?.autoAccept == true { return .autoAccept }
+        return await notifier.ask(drop)
     }
 
     func transferBegan(_ transfer: Transfer) {
