@@ -49,7 +49,15 @@ tag (16 B)
 - **Jitter buffer:** target 40 ms, adaptive 20 to 120 ms. Underrun means play silence. If depth stays above target + 30 ms for 1 s (clock drift), drop one 10 ms frame. `shortcut:` frame drop/insert instead of resampling, so expect a rare click. Upgrade to a tiny resampler if audible.
 
 ## 5 File stream
-On `file_accept`, the sender opens a new TLS connection to `port` (same pinned cert), writes `[u32 len][JSON {fid}]`, then exactly `size` raw bytes, then closes. The receiver writes to `<name>.orbitpart`, checks the SHA‑256, renames, then sends `file_done`. On a name clash, append ` (1)`, ` (2)`… and never overwrite. Sanitize `name` (strip `/`, `..`, leading dots, control chars), because it's a trust boundary.
+The **receiver** opens a one-shot TLS listener on port 0 and returns the port in `file_accept` (or `drop_accept`); the **sender** connects to it. That works in both directions (Mac to phone and phone to Mac). The stream uses the same identities as the control channel and is mutually pinned: the listener accepts only the offering device's pinned certificate, the sender only the receiver's.
+
+Per file, in offer order: `[u32 BE len][JSON {"fid": …}]` then exactly `size` raw bytes. A batch sends its files back to back on the one connection. The sender closes the stream after the last byte, but only after the receiver confirmed over the control channel (`file_done` / `drop_done`), because closing earlier can discard bytes the receiver has not read yet.
+
+- The receiver writes to a hidden `.<uuid>.orbitpart` file next to the destination, computes SHA-256 incrementally, and accepts a file only if the byte count equals `size` **exactly** and the hash matches `sha256` (lowercase hex). It then renames atomically (never overwriting) and sends `file_done {ok:true}`. Any failure deletes the partial and sends `ok:false`. A hash mismatch fails only that file. Any other stream failure fails that file and the rest of the batch.
+- A sender that keeps sending after the last announced byte is rejected (the last file fails). Cancelling on either side closes the stream; the receiver then deletes its partial.
+- The listener closes after one connection, or after 60 s with no connection or no data.
+- **Names are a trust boundary.** Receivers keep only the last path component (split on `/` and `\`), drop control characters and bidi overrides, strip leading dots and surrounding spaces, cap the name at 255 UTF-8 bytes (keeping a short extension), and use `file` if nothing is left. Name clashes get ` (1)`, ` (2)` before the extension. The final path must stay inside the destination folder.
+- Offers from devices that are not paired are answered with `file_reject {reason:"not_paired"}`. Unanswered offers time out after 60 s.
 
 ## 6 Screen stream
 New TLS connection to `port`: frames of `[u32 len][u8 type: 0=config(SPS/PPS/VPS),1=keyframe,2=frame][u64 pts_us][payload Annex‑B]`. The receiver can send `{"t":"keyframe_req"}` on the control channel after a decode error.
@@ -88,6 +96,13 @@ frame: 0000001f7b2274223a2270696e67222c227473223a313730303030303030303030307d
 ```
 json:  {"mac":"7e071c72064c4efa48476aaad3ef2139e1fa67486181e0ae9c4015ffa6d40d6d","t":"pair_proof"}
 frame: 0000005b7b226d6163223a2237653037316337323036346334656661343834373661616164336566323133396531666136373438363138316530616539633430313566666136643430643664222c2274223a22706169725f70726f6f66227d
+```
+
+**file_offer**
+
+```
+json:  {"fid":"11111111-1111-1111-1111-111111111111","name":"photo.jpg","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","size":12345,"t":"file_offer"}
+frame: 000000ab7b22666964223a2231313131313131312d313131312d313131312d313131312d313131313131313131313131222c226e616d65223a2270686f746f2e6a7067222c22736861323536223a2265336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535222c2273697a65223a31323334352c2274223a2266696c655f6f66666572227d
 ```
 
 **Pairing HMAC**

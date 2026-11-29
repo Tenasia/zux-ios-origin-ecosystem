@@ -69,8 +69,8 @@ import os
         delegate?.transferBegan(transfer)
         conn.send(replies.accept(Int(port)))
         let results = await stream.receive(items, into: destination(), progress: transfer.progress)
-        conn.send(replies.done(results))
         for r in results where !r.ok { log.error("\(r.name, privacy: .public) failed: \(r.error ?? "?", privacy: .public)") }
         delegate?.transferEnded(transfer, TransferOutcome(files: results, decision: decision))
+        conn.send(replies.done(results))
     }
 }

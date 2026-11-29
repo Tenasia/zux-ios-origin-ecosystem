@@ -26,6 +26,7 @@ public final class DeviceHub {
     private let identity: Identity
     private let store: PairedStore
     public let receiver: FileReceiver
+    private let sender: FileSender
     private var session = PairingSession()
     private var pairingGeneration = 0
     private let pairingOpen = OSAllocatedUnfairLock(initialState: false) // read by the TLS verify block off the main actor
@@ -38,6 +39,7 @@ public final class DeviceHub {
                 destination: @escaping @Sendable () -> URL = { TransferSettings.destination() }) {
         self.identity = identity; self.deviceID = deviceID; self.deviceName = deviceName; self.store = store
         receiver = FileReceiver(identity: identity, store: store, destination: destination)
+        sender = FileSender(identity: identity, store: store)
         paired = store.devices
     }
 
@@ -102,6 +104,12 @@ public final class DeviceHub {
         if let c = connections[id] { Task { try? await Task.sleep(for: .milliseconds(200)); c.cancel() } }
     }
 
+    /// Sends files to an online paired device. See `FileSender.send`.
+    public func sendFiles(_ urls: [URL], to id: String, progress: Progress) async -> TransferOutcome {
+        guard let conn = connections[id] else { return TransferOutcome(error: "device is offline") }
+        return await sender.send(urls, to: id, via: conn, progress: progress)
+    }
+
     // MARK: Connections
 
     private func accept(_ nw: NWConnection) {
@@ -152,7 +160,7 @@ public final class DeviceHub {
                     conn.cancel()
                 }
             case .message(let m) where m.isFileMessage:
-                if let id = state.authenticatedID { receiver.handle(m, peerID: id, via: conn) }
+                if let id = state.authenticatedID { receiver.handle(m, peerID: id, via: conn); sender.handle(m) }
             case .message(let other):
                 log.debug("unhandled message \(String(describing: other), privacy: .public)")
             case .closed(let reason):

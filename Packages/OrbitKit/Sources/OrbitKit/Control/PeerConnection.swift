@@ -84,6 +84,12 @@ public final class PeerConnection: @unchecked Sendable { // all mutable state is
         }
     }
 
+    /// Address of the other end (resolved even for Bonjour endpoints), for opening file streams back to it.
+    public var remoteHost: NWEndpoint.Host? {
+        if case .hostPort(let host, _) = connection.currentPath?.remoteEndpoint ?? connection.endpoint { return host }
+        return nil
+    }
+
     public func cancel() { queue.async { [self] in close("cancelled locally") } }
 
     // MARK: queue-confined

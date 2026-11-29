@@ -47,7 +47,11 @@ public struct FileIdentityStore: IdentityStore {
         return try load()
     }
 
+    // SecPKCS12Import in memory-only mode is not safe to run concurrently (it sporadically returns no identity).
+    private static let importLock = NSLock()
+
     private func load() throws -> Identity {
+        Self.importLock.lock(); defer { Self.importLock.unlock() }
         let password = String(decoding: try Data(contentsOf: passwordURL), as: UTF8.self)
         var items: CFArray?
         let status = SecPKCS12Import(try Data(contentsOf: p12URL) as CFData,
