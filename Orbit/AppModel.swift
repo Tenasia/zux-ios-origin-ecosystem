@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import os
+import notify
 import OrbitKit
 
 struct ActiveTransfer: Identifiable {
@@ -51,6 +52,9 @@ final class AppModel: TransferDelegate {
         notifier.requestAuthorization()
         servicesProvider = ServicesProvider(model: self)
         NSApplication.shared.servicesProvider = servicesProvider
+        #if DEBUG
+        setUpAudioDebug(hub)
+        #endif
         Task {
             await hub.start()
             #if DEBUG
@@ -137,6 +141,19 @@ final class AppModel: TransferDelegate {
 
     func setAutoAccept(_ device: PairedDevice, _ value: Bool) { hub?.setAutoAccept(id: device.id, value) }
 
+    // MARK: Audio
+
+    var mixer: AudioMixer? { hub?.audio.mixer }
+    func isReceivingAudio(_ id: String) -> Bool { hub?.audio.active.contains(id) ?? false }
+    func audioLevel(_ id: String) -> Float { hub?.audio.level(id: id) ?? 0 }
+    func setReceiveAudio(_ device: PairedDevice, _ value: Bool) { hub?.setReceiveAudio(id: device.id, value) }
+    func setVolume(_ device: PairedDevice, _ value: Double) { hub?.setVolume(id: device.id, value) }
+    var outputDevices: [AudioOutputDevice] { AudioDevices.outputs() }
+    var outputUID: String? { mixer?.outputUID }
+    func setOutput(uid: String?) { mixer?.setOutput(uid: uid) }
+    var latencyMs: Int { mixer?.latencyMs ?? 60 }
+    func setLatency(ms: Int) { mixer?.setLatency(ms: ms) }
+
     // MARK: TransferDelegate
 
     func decide(_ drop: IncomingDrop) async -> DropDecision {
@@ -209,6 +226,45 @@ final class AppModel: TransferDelegate {
     #if DEBUG
     static func debugArgument(_ prefix: String) -> String? {
         CommandLine.arguments.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+    }
+
+    /// Debug-only audio verification hooks (never compiled into Release):
+    /// `--mute-output` silences the speakers (the mixer still runs); `--record-mix=<path.caf>` records the main mixer, finished by
+    /// the Darwin notification `orbit.debug.record.stop`; `--latency-log=<path>` writes `stream ts uptime_ns` per played frame;
+    /// `--debug-volume-target=<name substring>` makes `orbit.debug.volume.<0|1>` set that device's volume.
+    private func setUpAudioDebug(_ hub: DeviceHub) {
+        let mixer = hub.audio.mixer
+        if CommandLine.arguments.contains("--mute-output") { mixer.masterVolume = 0 }
+        if let path = Self.debugArgument("--record-mix=") {
+            do { try mixer.startRecording(to: URL(filePath: path)); log.notice("DEBUG recording the mix to \(path, privacy: .public)") }
+            catch { log.error("DEBUG record-mix failed: \(error.localizedDescription, privacy: .public)") }
+            Self.onDarwinNotification("orbit.debug.record.stop") { [weak self] in mixer.stopRecording(); self?.log.notice("DEBUG recording stopped") }
+        }
+        if let path = Self.debugArgument("--latency-log=") {
+            FileManager.default.createFile(atPath: path, contents: nil)
+            let handle = FileHandle(forWritingAtPath: path)
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    let lines = mixer.drainPlayLog().map { "\($0.stream) \($0.ts) \($0.ns)\n" }.joined()
+                    if !lines.isEmpty { handle?.write(Data(lines.utf8)) }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        if let target = Self.debugArgument("--debug-volume-target=") {
+            for v in [0, 1] {
+                Self.onDarwinNotification("orbit.debug.volume.\(v)") { [weak self] in
+                    guard let self, let d = hub.paired.first(where: { $0.name.contains(target) }) else { return }
+                    self.log.notice("DEBUG volume of \(d.name, privacy: .public) set to \(v)")
+                    self.setVolume(d, Double(v))
+                }
+            }
+        }
+    }
+
+    private static func onDarwinNotification(_ name: String, _ action: @escaping @MainActor () -> Void) {
+        var token: Int32 = 0
+        notify_register_dispatch(name, &token, .main) { _ in MainActor.assumeIsolated { action() } }
     }
 
     /// `--send-to-first=<path>`: waits for any paired device to come online, then sends it the file (no UI needed).

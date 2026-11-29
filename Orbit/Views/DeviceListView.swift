@@ -26,6 +26,7 @@ struct DeviceListView: View {
             }
             Divider()
             Button("Send File…") { model.pickAndSend() }.buttonStyle(.plain)
+            SettingsLink { Text("Settings…") }.buttonStyle(.plain)
             Button("Check for Updates…", action: checkForUpdates).buttonStyle(.plain)
             Button("Quit Orbit") { NSApplication.shared.terminate(nil) }.buttonStyle(.plain)
         }
@@ -45,8 +46,9 @@ struct DeviceListView: View {
             HStack {
                 Circle().fill(model.isOnline(device.id) ? Color.green : Color.gray.opacity(0.5)).frame(width: 8, height: 8)
                 Image(systemName: device.kind.symbol)
-                Text(device.name)
+                Text(device.name).lineLimit(1)
                 Spacer()
+                if model.isOnline(device.id) { AudioControls(model: model, device: device) }
             }
             .contentShape(Rectangle())
             .onDrop(of: [.fileURL], isTargeted: nil) { providers in model.handleDrop(providers, on: device); return true }
@@ -111,5 +113,57 @@ struct DeviceListView: View {
                 }
             }
         }
+    }
+}
+
+
+/// Speaker toggle (receive this device's audio), volume and a level meter polled at about 15 Hz.
+struct AudioControls: View {
+    let model: AppModel
+    let device: PairedDevice
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { model.setReceiveAudio(device, !device.receiveAudio) } label: {
+                Image(systemName: device.receiveAudio ? "speaker.wave.2.fill" : "speaker.slash")
+                    .foregroundStyle(device.receiveAudio ? Color.accentColor : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(device.receiveAudio ? "Playing this device's audio on this Mac. Click to turn off." : "Not playing this device's audio. Click to turn on.")
+            Slider(value: Binding(get: { device.volume }, set: { model.setVolume(device, $0) }), in: 0...1)
+                .frame(width: 70).controlSize(.mini).disabled(!device.receiveAudio)
+            TimelineView(.periodic(from: .now, by: 1.0 / 15)) { _ in
+                let level = min(1, Double(model.audioLevel(device.id)) * 3) // RMS of music sits well below full scale
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.25))
+                    Capsule().fill(level > 0.85 ? Color.orange : Color.green).frame(width: 30 * level)
+                }
+                .frame(width: 30, height: 5)
+                .opacity(model.isReceivingAudio(device.id) ? 1 : 0.3)
+            }
+        }
+    }
+}
+
+struct SettingsView: View {
+    let model: AppModel
+    @State private var output: String?
+    @State private var latency = 60
+
+    var body: some View {
+        Form {
+            Picker("Audio output", selection: $output) {
+                Text("System default").tag(String?.none)
+                ForEach(model.outputDevices) { Text($0.name).tag(Optional($0.uid)) }
+            }
+            .onChange(of: output) { _, uid in model.setOutput(uid: uid) }
+            Picker("Audio latency", selection: $latency) {
+                ForEach(AudioMixer.latencyPresets, id: \.ms) { Text("\($0.name) (\($0.ms) ms)").tag($0.ms) }
+            }
+            .onChange(of: latency) { _, ms in model.setLatency(ms: ms) }
+        }
+        .formStyle(.grouped)
+        .frame(width: 380).padding()
+        .onAppear { output = model.outputUID; latency = model.latencyMs }
     }
 }

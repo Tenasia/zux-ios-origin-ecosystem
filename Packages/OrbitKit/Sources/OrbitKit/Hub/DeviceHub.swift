@@ -103,6 +103,16 @@ public final class DeviceHub {
         paired = store.devices
     }
 
+    public func setReceiveAudio(id: String, _ value: Bool) {
+        audio.setReceiveAudio(id: id, value)
+        paired = store.devices
+    }
+
+    public func setVolume(id: String, _ value: Double) {
+        audio.setVolume(id: id, value)
+        paired = store.devices
+    }
+
     public func unpair(id: String) {
         connections[id]?.send(.unpair)
         try? store.remove(id: id)

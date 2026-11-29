@@ -11,5 +11,6 @@ struct OrbitApp: App {
             DeviceListView(model: model) { updater.checkForUpdates(nil) }
         }
         .menuBarExtraStyle(.window)
+        Settings { SettingsView(model: model) }
     }
 }
