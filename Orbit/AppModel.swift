@@ -39,6 +39,7 @@ final class AppModel: TransferDelegate {
     private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
     @ObservationIgnored private var servicesProvider: ServicesProvider?
     @ObservationIgnored private let notifier = Notifier()
+    @ObservationIgnored let mirrors = MirrorWindows()
     private static let onboardingKey = "orbit.onboardingShown"
     private static let audioModeKey = "orbit.audio.mode", tapStatusKey = "orbit.audio.tapStatus"
     /// A debug run with `--data-dir` keeps this flag out of the installed app's preferences (same bundle id).
@@ -83,6 +84,7 @@ final class AppModel: TransferDelegate {
         }
         guard let hub else { return }
         hub.receiver.delegate = self
+        hub.screen.onStart = { [mirrors] in mirrors.start($0) }
         hub.tx.restore(status: AudioSender.Status(rawValue: defaults.string(forKey: Self.tapStatusKey) ?? "") ?? .notAsked)
         hub.tx.onStatusChange = { [defaults] in defaults.set($0.rawValue, forKey: Self.tapStatusKey) }
         log.notice("login item status \(String(describing: self.loginItem.status), privacy: .public)")
@@ -91,6 +93,7 @@ final class AppModel: TransferDelegate {
         NSApplication.shared.servicesProvider = servicesProvider
         #if DEBUG
         setUpAudioDebug(hub)
+        setUpMirrorDebug()
         #endif
         Task { @MainActor in
             if !defaults.bool(forKey: Self.onboardingKey) {
@@ -226,6 +229,9 @@ final class AppModel: TransferDelegate {
     func audioLevel(_ id: String) -> Float { hub?.audio.level(id: id) ?? 0 }
     func setReceiveAudio(_ device: PairedDevice, _ value: Bool) { hub?.setReceiveAudio(id: device.id, value) }
     func setVolume(_ device: PairedDevice, _ value: Double) { hub?.setVolume(id: device.id, value) }
+    // Screen mirroring
+    func isMirroring(_ id: String) -> Bool { hub?.screen.active.contains(id) ?? false }
+    func setReceiveScreen(_ device: PairedDevice, _ value: Bool) { hub?.setReceiveScreen(id: device.id, value) }
     // Mac to device
     func supportsAudioRx(_ id: String) -> Bool { hub?.supportsAudioRx(id) ?? false }
     func isSendingMacAudio(_ id: String) -> Bool { hub?.tx.sending.contains(id) ?? false }
@@ -375,6 +381,27 @@ final class AppModel: TransferDelegate {
                     self.setVolume(d, Double(v))
                 }
             }
+        }
+    }
+
+    /// Debug-only mirror hooks: `--frame-stamp-log=<path>` reads the frame stamp from every decoded buffer and logs
+    /// `frame=N sendMs=T decodeMs=now` (low 32 bits of the shared uptime clock, ms); `--mirror-overlay` starts with the stats overlay on;
+    /// the Darwin notification `orbit.debug.mirror.close` closes the mirror windows (as if the person had).
+    private func setUpMirrorDebug() {
+        if CommandLine.arguments.contains("--mirror-overlay") { mirrors.showOverlay = true }
+        if let path = Self.debugArgument("--frame-stamp-log=") {
+            FileManager.default.createFile(atPath: path, contents: nil)
+            let handle = FileHandle(forWritingAtPath: path)
+            let lock = NSLock()
+            mirrors.frameHook = { f in
+                let line: String
+                if let s = FrameStamp.read(f.pixelBuffer) { line = "frame=\(s.frame) sendMs=\(s.sendMs) decodeMs=\(FrameStamp.nowMs())\n" } else { line = "frame=? unreadable stamp\n" }
+                lock.lock(); handle?.write(Data(line.utf8)); lock.unlock()
+            }
+        }
+        Self.onDarwinNotification("orbit.debug.mirror.close") { [weak self] in
+            self?.log.notice("DEBUG closing the mirror windows")
+            self?.mirrors.closeAll()
         }
     }
 

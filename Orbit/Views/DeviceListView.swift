@@ -48,12 +48,16 @@ struct DeviceListView: View {
                 Circle().fill(model.isOnline(device.id) ? Color.green : Color.gray.opacity(0.5)).frame(width: 8, height: 8)
                 Image(systemName: device.kind.symbol)
                 Text(device.name).lineLimit(1)
+                if model.isMirroring(device.id) {
+                    Label("Mirror", systemImage: "rectangle.on.rectangle").font(.caption2).foregroundStyle(Color.accentColor)
+                }
                 Spacer()
                 if model.isOnline(device.id) { AudioControls(model: model, device: device) }
             }
             .contentShape(Rectangle())
             .onDrop(of: [.fileURL], isTargeted: nil) { providers in model.handleDrop(providers, on: device); return true }
             .contextMenu {
+                Toggle("Accept screen from this device", isOn: Binding(get: { device.receiveScreen }, set: { model.setReceiveScreen(device, $0) }))
                 Toggle("Auto-accept from this device", isOn: Binding(get: { device.autoAccept }, set: { model.setAutoAccept(device, $0) }))
                 Button("Unpair") { model.unpair(device) }
             }
