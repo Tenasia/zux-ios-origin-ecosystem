@@ -28,6 +28,7 @@ struct RecentTransfer: Identifiable {
 final class AppModel: TransferDelegate {
     let hub: DeviceHub?
     let startupError: String?
+    let loginItem = LoginItem()
     private(set) var active: [ActiveTransfer] = []
     private(set) var recent: [RecentTransfer] = []
     /// Files dropped on the general drop zone while several devices are online: waiting for the user to pick one.

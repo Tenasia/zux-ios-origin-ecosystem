@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import ServiceManagement
 import OrbitKit
 
 extension DeviceKind {
@@ -152,6 +153,17 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Launch at login", isOn: Binding(get: { model.loginItem.isOn }, set: { model.loginItem.setEnabled($0) }))
+                if model.loginItem.status == .requiresApproval {
+                    HStack {
+                        Text("Waiting for approval in System Settings").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open Login Items settings") { LoginItem.openSystemSettings() }
+                    }
+                }
+                if let error = model.loginItem.error { Text(error).font(.caption).foregroundStyle(.red) }
+            }
             Picker("Audio output", selection: $output) {
                 Text("System default").tag(String?.none)
                 ForEach(model.outputDevices) { Text($0.name).tag(Optional($0.uid)) }
@@ -164,6 +176,6 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 380).padding()
-        .onAppear { output = model.outputUID; latency = model.latencyMs }
+        .onAppear { output = model.outputUID; latency = model.latencyMs; model.loginItem.refresh() }
     }
 }
