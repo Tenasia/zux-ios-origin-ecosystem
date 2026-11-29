@@ -162,7 +162,7 @@ Each task: **Goal → Files → Steps → Verify**. Use TDD for OrbitKit logic: 
 - **Verify:** `xcodegen generate && xcodebuild -scheme Orbit -configuration Debug build` succeeds. `swift test --package-path Packages/OrbitKit` passes. Launching shows the menu bar icon.
 
 **0.2 Versioning**
-- `MARKETING_VERSION` comes from the git tag (`v1.2.3` → `1.2.3`). `CURRENT_PROJECT_VERSION` = `github.run_number` (Sparkle compares this, so it must only increase).
+- `MARKETING_VERSION` comes from the git tag (`v1.2.3` → `1.2.3`). `CURRENT_PROJECT_VERSION` = commit count `git rev-list --count HEAD` (Sparkle compares this, so it must only increase; identical for local and CI releases via `scripts/release.sh`).
 - **Verify:** `scripts/build.sh 0.0.1 42` produces an app whose Info.plist shows `0.0.1` / `42`.
 
 **0.3 CI (`.github/workflows/ci.yml`)**

@@ -22,14 +22,18 @@ SPARKLE_BIN=$(find build/SourcePackages/artifacts -name generate_keys -type f | 
 "$SPARKLE_BIN"                 # creates the key in your login Keychain, prints the public key
 "$SPARKLE_BIN" -x sparkle_private.key   # exports the private key
 ```
-- Put the printed public key in `project.yml` (`SUPublicEDKey`, replacing `REPLACE_WITH_SPARKLE_PUBLIC_KEY`) and commit.
+- Done on 2026-11-29: the key is in the login Keychain and its public half is in `project.yml`. Back up the private key (`-x` export). Losing it means installed copies can never update.
 - Add the contents of `sparkle_private.key` as the repo secret `SPARKLE_ED_PRIVATE_KEY`, then delete the file (back it up first; never commit it).
 
 ## 4. GitHub Pages
-Push a release once (the workflow creates the `gh-pages` branch), then Settings -> Pages -> Source: `gh-pages` / root. The feed is `https://tenasia.github.io/zux-ios-origin-ecosystem/appcast.xml`.
+Publish a release once (this creates the `gh-pages` branch), then Settings -> Pages -> Source: `gh-pages` / root. The feed is `https://tenasia.github.io/zux-ios-origin-ecosystem/appcast.xml`.
 
 ## 5. Release
-`git tag v0.0.1 && git push origin v0.0.1`. The workflow builds, signs, publishes the DMG and zip, and updates the appcast.
+Both paths run the same `scripts/release.sh`:
+- **Locally (use this while GitHub Actions is unavailable):** commit and push your branch, then `scripts/release.sh 0.0.1`. It needs the `Orbit Self-Signed` cert in your login keychain (step 1), the Sparkle key in your Keychain (step 3) and `gh` logged in. Test without publishing: `DRY_RUN=1 scripts/release.sh 0.0.1`.
+- **CI:** `git tag v0.0.1 && git push origin v0.0.1`. It needs the step 2 and step 3 secrets. If that version was already released locally, the workflow exits early with success.
+
+The build number is the commit count (`git rev-list --count HEAD`), so local and CI builds agree. Release from `main` (or one linear branch) so the number only grows.
 
 ## First install on a Mac
 The app is not notarized. Right-click -> Open on first launch, or:

@@ -7,3 +7,4 @@ xcuserdata/
 *.xcodeproj
 *.p12
 *.p8
+dist/

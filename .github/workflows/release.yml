@@ -1,21 +1,18 @@
 name: Release
+# Same steps as a local release: everything lives in scripts/release.sh.
+# If the release was already published locally, the script exits early with success.
 on:
   push:
     tags: ['v*']
 permissions:
   contents: write
-env:
-  IDENTITY: Orbit Self-Signed
 jobs:
   release:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-
-      - name: Version
-        run: |
-          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-          echo "BUILD=${{ github.run_number }}" >> "$GITHUB_ENV"
+        with:
+          fetch-depth: 0   # build number = commit count, must match local releases
 
       - name: Import certificate into temporary keychain
         env:
@@ -32,93 +29,14 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KC"
           security list-keychains -d user -s "$KC" login.keychain-db
           rm "$RUNNER_TEMP/orbit.p12"
-          security find-identity -p codesigning "$KC"
 
       - run: brew install xcodegen
-      - run: xcodegen generate
 
-      - name: Archive
-        run: |
-          xcodebuild archive -project Orbit.xcodeproj -scheme Orbit -configuration Release \
-            -archivePath build/Orbit.xcarchive -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD"
-          mkdir -p dist
-          cp -R build/Orbit.xcarchive/Products/Applications/Orbit.app dist/Orbit.app
-
-      - name: Sign nested Sparkle components inside-out, then the app
-        run: |
-          APP=dist/Orbit.app
-          SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
-          sign() { codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$@"; }
-          for x in "$SPK"/XPCServices/*.xpc "$SPK/Updater.app" "$SPK/Autoupdate"; do
-            [ -e "$x" ] && sign "$x"
-          done
-          sign "$APP/Contents/Frameworks/Sparkle.framework"
-          sign --entitlements Orbit/Orbit.entitlements "$APP"
-          codesign --verify --deep --strict --verbose=2 "$APP"
-          codesign -dvv "$APP" 2>&1 | grep -E "Authority|Identifier"
-
-      - name: Package zip and DMG
-        run: |
-          ditto -c -k --sequesterRsrc --keepParent dist/Orbit.app "dist/Orbit-$VERSION.zip"
-          hdiutil create -volname Orbit -srcfolder dist/Orbit.app -ov -format UDZO "dist/Orbit-$VERSION.dmg"
-
-      - name: Sparkle signature
+      - name: Release
         env:
+          GH_TOKEN: ${{ github.token }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
-          SIGN_UPDATE="$(find build/SourcePackages/artifacts -name sign_update -type f | head -1)"
-          echo "$SPARKLE_ED_PRIVATE_KEY" | "$SIGN_UPDATE" --ed-key-file - "dist/Orbit-$VERSION.zip" > sig.txt
-          cat sig.txt
-
-      - name: GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" "dist/Orbit-$VERSION.dmg" "dist/Orbit-$VERSION.zip" \
-            --title "Orbit $VERSION" --generate-notes
-
-      - name: Update appcast on gh-pages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          REPO_URL="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          if git ls-remote --exit-code --heads "$REPO_URL" gh-pages >/dev/null; then
-            git clone --branch gh-pages --depth 1 "$REPO_URL" pages
-          else
-            git init pages && git -C pages checkout -b gh-pages
-            git -C pages remote add origin "$REPO_URL"
-          fi
-          [ -f pages/appcast.xml ] || cat > pages/appcast.xml <<'XML'
-          <?xml version="1.0" encoding="utf-8"?>
-          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
-            <channel>
-              <title>Orbit</title>
-            </channel>
-          </rss>
-          XML
-          export ZIP_URL="https://github.com/${{ github.repository }}/releases/download/$GITHUB_REF_NAME/Orbit-$VERSION.zip"
-          export SIG_ATTRS="$(cat sig.txt)"
-          export PUB_DATE="$(date -u '+%a, %d %b %Y %H:%M:%S +0000')"
-          python3 - <<'PY'
-          import os
-          p = "pages/appcast.xml"
-          s = open(p).read()
-          item = f"""    <item>
-              <title>Version {os.environ['VERSION']}</title>
-              <pubDate>{os.environ['PUB_DATE']}</pubDate>
-              <sparkle:version>{os.environ['BUILD']}</sparkle:version>
-              <sparkle:shortVersionString>{os.environ['VERSION']}</sparkle:shortVersionString>
-              <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-              <enclosure url="{os.environ['ZIP_URL']}" type="application/octet-stream" {os.environ['SIG_ATTRS']} />
-            </item>
-          """
-          open(p, "w").write(s.replace("  </channel>", item + "  </channel>"))
-          PY
-          cd pages
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add appcast.xml
-          git commit -m "appcast: $VERSION"
-          git push origin gh-pages
+          scripts/release.sh "${GITHUB_REF_NAME#v}"
