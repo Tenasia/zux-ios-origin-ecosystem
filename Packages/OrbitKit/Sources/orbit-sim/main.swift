@@ -2,6 +2,7 @@
 // Usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect
 //        | send [--as-name N] <files…> | receive --dir <dir> [--policy accept|decline]
 //        | drop <files…> | drop --text "…" | drop --url …
+//        | pair also takes --mac-id ID
 //        | stream <file>|--tone HZ [--loss PCT] [--jitter MS] [--seconds N] [--send-log PATH]
 import AVFoundation
 import CryptoKit
@@ -19,7 +20,7 @@ func option(_ flag: String) -> String? {
     return args[i + 1]
 }
 let name = option("--name") ?? "sim"
-let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url", "--loss", "--jitter", "--tone", "--send-log"]
+let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url", "--mac-id", "--loss", "--jitter", "--tone", "--send-log"]
 /// Non-flag arguments (the command first, then its operands), skipping the values of flags that take one.
 let operands: [String] = {
     var out: [String] = [], skip = false
@@ -131,7 +132,8 @@ case "discover":
 
 case "pair":
     guard let code = option("--code") else { die("pair needs --code") }
-    guard let mac = await findPeer(timeout: 10, where: { $0.kind == .mac }) else { die("no Mac found (Local Network permission? same Wi-Fi?)") }
+    let wantedMac = option("--mac-id") // pick one Mac when several run (an installed app next to a debug build)
+guard let mac = await findPeer(timeout: 10, where: { $0.kind == .mac && (wantedMac == nil || $0.id == wantedMac) }) else { die("no Mac found (Local Network permission? same Wi-Fi?)") }
     log("pairing with \(mac.name) (\(mac.id))")
     let conn = open(mac) { _ in true } // pairing mode: accept any certificate; the HMAC binds the code to both fingerprints
     let timeout = Task { try? await Task.sleep(for: .seconds(15)); die("pairing timed out") }

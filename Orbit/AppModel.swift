@@ -40,8 +40,21 @@ final class AppModel: TransferDelegate {
 
     init() {
         do {
-            let identity = try FileIdentityStore(directory: FileIdentityStore.appDirectory).loadOrCreate()
-            hub = DeviceHub(identity: identity, deviceID: loadOrCreateDeviceID(), deviceName: Host.current().localizedName ?? "Mac")
+            var directory = FileIdentityStore.appDirectory, store = PairedStore(), deviceID = loadOrCreateDeviceID()
+            #if DEBUG
+            // `--data-dir=<dir>`: a private identity, device id and paired list, so a debug run never shares state (or a pinned
+            // certificate) with an installed Orbit that is running at the same time.
+            if let dir = Self.debugArgument("--data-dir=").map({ URL(filePath: $0) }) {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                directory = dir
+                store = PairedStore(url: dir.appending(path: "paired.json"))
+                let idFile = dir.appending(path: "device-id")
+                deviceID = (try? String(contentsOf: idFile, encoding: .utf8)) ?? UUID().uuidString.lowercased()
+                try deviceID.write(to: idFile, atomically: true, encoding: .utf8)
+            }
+            #endif
+            let identity = try FileIdentityStore(directory: directory).loadOrCreate()
+            hub = DeviceHub(identity: identity, deviceID: deviceID, deviceName: Host.current().localizedName ?? "Mac", store: store)
             startupError = nil
         } catch {
             hub = nil
