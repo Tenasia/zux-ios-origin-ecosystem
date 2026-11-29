@@ -3,6 +3,8 @@
 Orbit is signed with a stable self-signed certificate (no Apple Developer Program). Keeping the same identity across releases preserves macOS permission grants and lets Sparkle accept updates. If you lose the `.p12`, you must reinstall manually and re-grant permissions.
 
 ## 1. Create the certificate
+**Done on 2026-11-29 (from the command line).** `Orbit Self-Signed` (SHA-1 `9AAD68A9…3EF5`, valid until 2036-11-26) is in the login keychain. The `.p12` is at `~/.orbit-signing/orbit.p12`, and its password is in the login keychain under "Orbit p12 password" (`security find-generic-password -s "Orbit p12 password" -w`). **Back up both off this Mac.** The manual steps below are kept for reference.
+
 Keychain Access -> Certificate Assistant -> Create a Certificate...
 - Name: `Orbit Self-Signed`
 - Identity Type: Self Signed Root
@@ -10,9 +12,9 @@ Keychain Access -> Certificate Assistant -> Create a Certificate...
 - Validity: 3650 days
 
 ## 2. Export and store as secrets
-1. In Keychain Access (login keychain, My Certificates), right-click `Orbit Self-Signed` -> Export... -> `orbit.p12`, set a password.
+1. (Done: `~/.orbit-signing/orbit.p12`.) Manual way: in Keychain Access (login keychain, My Certificates), right-click `Orbit Self-Signed` -> Export... -> `orbit.p12`, set a password.
 2. Back up `orbit.p12` somewhere safe. Never commit it.
-3. `base64 -i orbit.p12 | pbcopy`, then add the repo secret `MACOS_CERT_P12_BASE64`.
+3. `base64 -i ~/.orbit-signing/orbit.p12 | pbcopy`, then add the repo secret `MACOS_CERT_P12_BASE64`.
 4. Add the repo secret `MACOS_CERT_PASSWORD` (the export password).
 
 ## 3. Sparkle keys
