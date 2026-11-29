@@ -12,13 +12,15 @@ struct OnboardingView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Welcome to Orbit").font(.title2.bold())
-            Text("Orbit needs two permissions to talk to your other devices.").foregroundStyle(.secondary)
+            Text("Orbit asks for these permissions to talk to your other devices.").foregroundStyle(.secondary)
             PermissionRow(title: "Local Network", why: "Finds your phone and tablet on the same Wi-Fi, and lets them connect to this Mac.",
                           status: model.localNetworkDenied ? "Denied" : "Unknown, likely allowed",
                           ok: !model.localNetworkDenied, url: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")
             PermissionRow(title: "Notifications", why: "Asks before accepting files from a device, and tells you when something arrives.",
                           status: model.notificationStatusText, ok: model.notificationsAllowed,
                           url: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+            PermissionRow(title: "System Audio Recording", why: "Only needed to send this Mac's audio to a device. macOS asks the first time you turn that on; there is no way to check it beforehand, so this shows what happened last time.",
+                          status: model.tapStatusText, ok: model.tapAllowed, url: AppModel.audioCaptureSettingsURL)
             Toggle("Open Orbit when I log in", isOn: $launchAtLogin)
             HStack {
                 Spacer()
@@ -70,6 +72,9 @@ private struct PermissionRow: View {
 }
 
 extension AppModel {
+    /// Privacy & Security > Screen & System Audio Recording.
+    static let audioCaptureSettingsURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    func openAudioCaptureSettings() { if let u = URL(string: Self.audioCaptureSettingsURL) { NSWorkspace.shared.open(u) } }
     var notificationsAllowed: Bool { [.authorized, .provisional].contains(notificationStatus) }
     var notificationStatusText: String {
         switch notificationStatus {

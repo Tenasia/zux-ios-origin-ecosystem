@@ -40,6 +40,7 @@ final class AppModel: TransferDelegate {
     @ObservationIgnored private var servicesProvider: ServicesProvider?
     @ObservationIgnored private let notifier = Notifier()
     private static let onboardingKey = "orbit.onboardingShown"
+    private static let audioModeKey = "orbit.audio.mode", tapStatusKey = "orbit.audio.tapStatus"
     /// A debug run with `--data-dir` keeps this flag out of the installed app's preferences (same bundle id).
     private let defaults: UserDefaults = {
         #if DEBUG
@@ -66,7 +67,15 @@ final class AppModel: TransferDelegate {
             }
             #endif
             let identity = try FileIdentityStore(directory: directory).loadOrCreate()
-            hub = DeviceHub(identity: identity, deviceID: deviceID, deviceName: Host.current().localizedName ?? "Mac", store: store)
+            var tapTarget = SystemAudioTap.Target.allExceptSelf
+            #if DEBUG
+            // `--tap-pid=<pid>`: tap only that process, so verification never captures the person's own audio.
+            if let pid = Self.debugArgument("--tap-pid=").flatMap({ Int32($0) }) { tapTarget = .process(pid) }
+            #endif
+            let target = tapTarget
+            let saved = TapMode(rawValue: defaults.string(forKey: Self.audioModeKey) ?? "") ?? .mirror
+            hub = DeviceHub(identity: identity, deviceID: deviceID, deviceName: Host.current().localizedName ?? "Mac", store: store,
+                            capture: { SystemAudioTap(target: target) }, audioMode: saved)
             startupError = nil
         } catch {
             hub = nil
@@ -74,6 +83,8 @@ final class AppModel: TransferDelegate {
         }
         guard let hub else { return }
         hub.receiver.delegate = self
+        hub.tx.restore(status: AudioSender.Status(rawValue: defaults.string(forKey: Self.tapStatusKey) ?? "") ?? .notAsked)
+        hub.tx.onStatusChange = { [defaults] in defaults.set($0.rawValue, forKey: Self.tapStatusKey) }
         log.notice("login item status \(String(describing: self.loginItem.status), privacy: .public)")
         notifier.requestAuthorization()
         servicesProvider = ServicesProvider(model: self)
@@ -215,6 +226,26 @@ final class AppModel: TransferDelegate {
     func audioLevel(_ id: String) -> Float { hub?.audio.level(id: id) ?? 0 }
     func setReceiveAudio(_ device: PairedDevice, _ value: Bool) { hub?.setReceiveAudio(id: device.id, value) }
     func setVolume(_ device: PairedDevice, _ value: Double) { hub?.setVolume(id: device.id, value) }
+    // Mac to device
+    func supportsAudioRx(_ id: String) -> Bool { hub?.supportsAudioRx(id) ?? false }
+    func isSendingMacAudio(_ id: String) -> Bool { hub?.tx.sending.contains(id) ?? false }
+    func setSendMacAudio(_ device: PairedDevice, _ on: Bool) { hub?.sendMacAudio(id: device.id, on) }
+    var audioMode: TapMode { hub?.tx.mode ?? .mirror }
+    func setAudioMode(_ mode: TapMode) {
+        defaults.set(mode.rawValue, forKey: Self.audioModeKey)
+        hub?.tx.setMode(mode)
+    }
+    var tapError: String? { hub?.tx.lastError }
+    var tapStatusText: String {
+        switch hub?.tx.status ?? .notAsked {
+        case .granted: "Allowed (audio was captured)"
+        case .denied: "Denied"
+        case .unavailable: "Capture failed: \(tapError ?? "unknown")"
+        case .notAsked: "Not asked yet (macOS asks the first time you send audio)"
+        }
+    }
+    var tapAllowed: Bool { hub?.tx.status == .granted }
+
     var outputDevices: [AudioOutputDevice] { AudioDevices.outputs() }
     var outputUID: String? { mixer?.outputUID }
     func setOutput(uid: String?) { mixer?.setOutput(uid: uid) }
@@ -309,6 +340,16 @@ final class AppModel: TransferDelegate {
             simulated += 1
             self?.log.notice("DEBUG simulated network path change #\(simulated)")
             hub.pathChanged(satisfied: true, interfaces: ["debug\(simulated)"])
+        }
+        // `--audio-mode=move|mirror` overrides the saved mode for this run; `orbit.debug.send-audio.on|off` turns "Send Mac audio"
+        // on or off for the first online device that advertises audio_rx.
+        if let m = Self.debugArgument("--audio-mode=").flatMap(TapMode.init(rawValue:)) { hub.tx.setMode(m) }
+        for on in [true, false] {
+            Self.onDarwinNotification("orbit.debug.send-audio.\(on ? "on" : "off")") { [weak self] in
+                guard let self, let d = self.onlineDevices.first(where: { self.supportsAudioRx($0.id) }) else { return }
+                self.log.notice("DEBUG send Mac audio \(on ? "on" : "off") for \(d.name, privacy: .public)")
+                self.setSendMacAudio(d, on)
+            }
         }
         if let path = Self.debugArgument("--record-mix=") {
             do { try mixer.startRecording(to: URL(filePath: path)); log.notice("DEBUG recording the mix to \(path, privacy: .public)") }

@@ -39,6 +39,7 @@ targets:
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSLocalNetworkUsageDescription: Orbit discovers and talks to your other devices on the local network.
         NSBonjourServices: [_orbit._tcp]
+        NSAudioCaptureUsageDescription: Orbit sends your Mac's audio to your other devices when you turn that on.
         NSServices:
           - NSMenuItem:
               default: Send with Orbit

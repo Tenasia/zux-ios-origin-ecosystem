@@ -125,6 +125,14 @@ struct AudioControls: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            if model.supportsAudioRx(device.id) {
+                let on = model.isSendingMacAudio(device.id)
+                Button { model.setSendMacAudio(device, !on) } label: {
+                    Image(systemName: "airplayaudio").foregroundStyle(on ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .help(on ? "Sending this Mac's audio to this device. Click to stop." : "Send this Mac's audio to this device.")
+            }
             Button { model.setReceiveAudio(device, !device.receiveAudio) } label: {
                 Image(systemName: device.receiveAudio ? "speaker.wave.2.fill" : "speaker.slash")
                     .foregroundStyle(device.receiveAudio ? Color.accentColor : Color.secondary)
@@ -164,6 +172,16 @@ struct SettingsView: View {
                 }
                 if let error = model.loginItem.error { Text(error).font(.caption).foregroundStyle(.red) }
             }
+            Picker("Send Mac audio", selection: Binding(get: { model.audioMode }, set: { model.setAudioMode($0) })) {
+                Text("Mirror (this Mac keeps playing)").tag(TapMode.mirror)
+                Text("Move (only the device plays)").tag(TapMode.move)
+            }
+            HStack {
+                Text("System Audio Recording")
+                Spacer()
+                Text(model.tapStatusText).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Button("Open") { model.openAudioCaptureSettings() }
+            }
             Button("Permissions and setup…") { model.showOnboarding() }
             Button("Copy Diagnostics") { model.copyDiagnostics() }
             Picker("Audio output", selection: $output) {
@@ -177,7 +195,7 @@ struct SettingsView: View {
             .onChange(of: latency) { _, ms in model.setLatency(ms: ms) }
         }
         .formStyle(.grouped)
-        .frame(width: 380).padding()
+        .frame(width: 420).padding()
         .onAppear { output = model.outputUID; latency = model.latencyMs; model.loginItem.refresh() }
     }
 }
