@@ -172,6 +172,7 @@ Touch/keyboard control of the device from the Mac (AccessibilityService `dispatc
 ---
 
 ## 4. Instructions for the implementer (Sonnet)
+0. Before each phase, read `docs/BACKLOG.md`. That phase's Verify must also tick off (or file as bugs) the backlog items listed under it.
 1. Follow `docs/PLAN.md` §6. Additionally: **never change `docs/PROTOCOL.md` semantics to make Android easier.** If the protocol is wrong, stop and report, because the Mac is already shipped.
 2. Device tests: never install or uninstall anything on the devices except `com.tenasia.orbit`. Don't change device settings, tap system permission or consent dialogs, or play sound without the user's go‑ahead.
 3. Mac tests: always use the Mac **Debug** app with `--data-dir=<temp>`, never touch `/Applications/Orbit.app`, and never kill it.
