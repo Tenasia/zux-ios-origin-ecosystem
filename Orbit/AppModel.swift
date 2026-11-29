@@ -74,6 +74,7 @@ final class AppModel: TransferDelegate {
         }
         guard let hub else { return }
         hub.receiver.delegate = self
+        log.notice("login item status \(String(describing: self.loginItem.status), privacy: .public)")
         notifier.requestAuthorization()
         servicesProvider = ServicesProvider(model: self)
         NSApplication.shared.servicesProvider = servicesProvider

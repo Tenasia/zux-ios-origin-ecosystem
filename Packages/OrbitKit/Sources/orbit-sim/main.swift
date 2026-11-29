@@ -195,7 +195,7 @@ case "connect":
     guard let host = store.devices.first else { die("not paired; run `orbit-sim --name \(name) pair --code ...` first") }
     let watcher = HostWatcher(hostID: host.id)
     var backoff = Backoff()
-    var onlineFor: TimeInterval = 0, attempt = 0
+    var onlineFor: TimeInterval = 0, attempt = 0, everOnline = false
     while true {
         if attempt > 0 {
             let delay = backoff.next(afterOnline: onlineFor), seen = watcher.appearances
@@ -207,7 +207,7 @@ case "connect":
         attempt += 1
         onlineFor = 0
         log("looking for \(host.name) (\(host.id))")
-        guard let peer = await watcher.waitForPeer(timeout: 10) else { log("\(host.name) not found"); continue }
+        guard let peer = await watcher.waitForPeer(timeout: attempt == 1 && !everOnline ? 5 : 0) else { log("\(host.name) not found"); continue }
         let conn = open(peer) { fp in // pinned
             if fp.hex == host.fingerprint { return true }
             log("REFUSED: \(host.name)'s certificate (\(fp.hex.prefix(16))…) does not match the pinned fingerprint")
@@ -218,7 +218,7 @@ case "connect":
         for await event in conn.events {
             switch event {
             case .ready: log("TLS up, certificate matches pin")
-            case .message(.hello): onlineSince = .now; log("ONLINE: \(host.name) accepted us")
+            case .message(.hello): onlineSince = .now; everOnline = true; log("ONLINE: \(host.name) accepted us")
             case .message(.unpair): log("host unpaired us"); try? store.remove(id: host.id); exit(0)
             case .message(let m): log("message: \(m)")
             case .closed(let reason):
