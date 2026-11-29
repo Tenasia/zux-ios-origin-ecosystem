@@ -23,6 +23,8 @@ func isClosed(_ e: PeerConnection.Event) -> Bool { if case .closed = e { return 
 struct TestIdentityCleanup { let dir: URL; func delete() { try? FileManager.default.removeItem(at: dir) } }
 func testIdentity() throws -> (Identity, TestIdentityCleanup) {
     let dir = FileManager.default.temporaryDirectory.appending(path: "orbit-test-\(UUID().uuidString)")
+    // SecPKCS12Import occasionally reports "no identity" when suites import concurrently; a retry is enough.
+    for _ in 0..<3 { if let id = try? FileIdentityStore(directory: dir).loadOrCreate() { return (id, TestIdentityCleanup(dir: dir)) } }
     return (try FileIdentityStore(directory: dir).loadOrCreate(), TestIdentityCleanup(dir: dir))
 }
 
