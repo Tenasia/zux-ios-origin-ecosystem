@@ -2,6 +2,9 @@
 // Usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect
 //        | send [--as-name N] <files…> | receive --dir <dir> [--policy accept|decline]
 //        | drop <files…> | drop --text "…" | drop --url …
+//        | stream <file>|--tone HZ [--loss PCT] [--jitter MS] [--seconds N] [--send-log PATH]
+import AVFoundation
+import CryptoKit
 import Foundation
 import Network
 import OrbitKit
@@ -16,7 +19,7 @@ func option(_ flag: String) -> String? {
     return args[i + 1]
 }
 let name = option("--name") ?? "sim"
-let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url"]
+let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url", "--loss", "--jitter", "--tone", "--send-log"]
 /// Non-flag arguments (the command first, then its operands), skipping the values of flags that take one.
 let operands: [String] = {
     var out: [String] = [], skip = false
@@ -24,7 +27,7 @@ let operands: [String] = {
     return out
 }()
 guard let command = operands.first else {
-    die("usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect | send <files…> | receive --dir <dir> | drop <files…>|--text|--url")
+    die("usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect | send <files…> | receive --dir <dir> | drop <files…>|--text|--url | stream <file>|--tone HZ")
 }
 let fileArguments = operands.dropFirst().map { URL(filePath: $0) }
 
@@ -33,7 +36,7 @@ let identity: Identity
 do { identity = try FileIdentityStore(directory: simDirectory).loadOrCreate() } catch { die("identity: \(error)") }
 let deviceID = loadOrCreateDeviceID(key: "orbit.sim.\(name).id")
 let store = PairedStore(url: simDirectory.appending(path: "paired.json"))
-let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: .phone, v: OrbitKit.protocolVersion, caps: [])
+let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: .phone, v: OrbitKit.protocolVersion, caps: ["audio_tx", "file"])
 
 /// Test delegate for the receiving side: answers every offer with `policy` and logs what happens.
 @MainActor final class SimDelegate: TransferDelegate {
@@ -56,6 +59,9 @@ let sender = FileSender(identity: identity, store: store)
 let receiver = FileReceiver(identity: identity, store: store, destination: { receiveDirectory })
 receiver.delegate = simDelegate
 
+/// `audio_*` replies from the Mac, for `stream`.
+let (audioMessages, audioContinuation) = AsyncStream<Message>.makeStream()
+
 /// Connects to the paired Mac, waits until it answers with its hello, then keeps routing file messages in the background.
 @MainActor func goOnline() async -> (conn: PeerConnection, host: PairedDevice) {
     guard let host = store.devices.first else { die("not paired; run `orbit-sim --name \(name) pair --code ...` first") }
@@ -70,6 +76,7 @@ receiver.delegate = simDelegate
                     for await e in conn.events {
                         switch e {
                         case .message(let m) where m.isFileMessage: receiver.handle(m, peerID: host.id, via: conn); sender.handle(m)
+                        case .message(let m) where m.isAudioMessage: audioContinuation.yield(m)
                         case .message(.unpair): log("host unpaired us"); try? store.remove(id: host.id); exit(0)
                         case .closed(let reason): die("connection closed: \(reason)")
                         default: break
@@ -197,6 +204,68 @@ case "drop":
     log("\(outcome.ok ? "OK" : "NOT DELIVERED") after \(String(format: "%.2f", Date().timeIntervalSince(started))) s")
     exit(outcome.ok ? 0 : outcome.declined ? 3 : 1)
 
+case "stream":
+    let tone = option("--tone").flatMap(Double.init)
+    guard tone != nil || fileArguments.count == 1 else { die("stream needs a file or --tone HZ") }
+    let lossPercent = Double(option("--loss") ?? "0") ?? 0, jitterMs = Double(option("--jitter") ?? "0") ?? 0
+    let limit = option("--seconds").flatMap(Double.init)
+    let sendLog = option("--send-log").flatMap { path -> FileHandle? in
+        FileManager.default.createFile(atPath: path, contents: nil)
+        return FileHandle(forWritingAtPath: path)
+    }
+    var pcm: [Int16] = []
+    if tone == nil { do { pcm = try decodeToStereo48k(fileArguments[0]) } catch { die("cannot decode \(fileArguments[0].path): \(error)") } }
+    let (conn, host) = await goOnline()
+    guard let macHost = conn.remoteHost else { die("unknown Mac address") }
+    let sid = UUID().uuidString.lowercased()
+    conn.send(.audioOffer(sid: sid, rate: 48000, ch: 2, fmt: "s16le", frameMs: 10))
+    log("offered audio to \(host.name); waiting for the answer")
+    var accepted: (port: Int, key: Data, salt: Data)?
+    for await m in audioMessages {
+        if case .audioAccept(let s, let port, let key, let salt) = m, s == sid, let k = Data(base64Encoded: key), let sl = Data(base64Encoded: salt) { accepted = (port, k, sl); break }
+        if case .audioStop = m { die("Mac refused the stream (receive audio off for this device?)") }
+        if case .error(let c, let msg) = m { die("Mac refused the stream: \(c) \(msg)") }
+    }
+    guard let accepted else { die("no audio_accept") }
+    log("ACCEPTED: udp port \(accepted.port) on \(macHost); \(tone.map { "tone \(Int($0)) Hz" } ?? fileArguments[0].lastPathComponent), loss \(lossPercent)%, jitter 0-\(Int(jitterMs)) ms")
+    let udp = NWConnection(host: macHost, port: NWEndpoint.Port(rawValue: UInt16(accepted.port))!, using: .udp)
+    udp.start(queue: .global())
+    Task { for await m in audioMessages { if case .audioStop = m { log("Mac stopped the stream"); exit(0) } } }
+
+    let key = SymmetricKey(data: accepted.key)
+    let totalFrames = tone == nil ? pcm.count / 960 : Int.max
+    let startedAt = ContinuousClock.now
+    var sent = 0, dropped = 0
+    var n = 0
+    while n < totalFrames {
+        // Frame n goes out at start + n x 10 ms on a monotonic clock, so the cadence never drifts.
+        try? await Task.sleep(until: startedAt + .milliseconds(n * 10), clock: .continuous)
+        if let limit, Double(n) * 0.01 >= limit { break }
+        var frame = [Int16](repeating: 0, count: 960)
+        if let tone {
+            for i in 0..<480 {
+                let v = Int16(0.5 * 32767 * sin(2 * .pi * tone * Double(n * 480 + i) / 48000))
+                frame[2 * i] = v; frame[2 * i + 1] = v
+            }
+        } else { frame = Array(pcm[(n * 960)..<((n + 1) * 960)]) }
+        let payload = frame.withUnsafeBytes { Data($0) } // native little-endian = s16le on Apple Silicon and x86
+        guard let datagram = try? AudioPacket(seq: UInt32(n), ts: UInt32(n * 480), payload: payload).seal(key: key, salt: accepted.salt) else { die("seal failed") }
+        n += 1
+        if Double.random(in: 0..<100) < lossPercent { dropped += 1; continue }
+        let ts = (n - 1) * 480, delay = jitterMs > 0 ? Double.random(in: 0...jitterMs) : 0
+        let transmit = {
+            sendLog?.write(Data("\(ts) \(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))\n".utf8))
+            udp.send(content: datagram, completion: .idempotent)
+        }
+        if delay > 0 { DispatchQueue.global().asyncAfter(deadline: .now() + delay / 1000, execute: transmit) } else { transmit() }
+        sent += 1
+    }
+    try? await Task.sleep(for: .milliseconds(Int(jitterMs) + 100))
+    conn.send(.audioStop(sid: sid))
+    try? await Task.sleep(for: .milliseconds(200))
+    log("DONE: \(sent) packets sent, \(dropped) dropped on purpose, over \(String(format: "%.2f", Double(n) * 0.01)) s of audio")
+    exit(0)
+
 case "receive":
     _ = await goOnline()
     log("receiving into \(receiveDirectory.path), policy \(simDelegate.policy)")
@@ -204,4 +273,29 @@ case "receive":
 
 default:
     die("unknown command \(command)")
+}
+
+
+/// Any audio file AVAudioFile can read, as interleaved 48 kHz s16 stereo.
+func decodeToStereo48k(_ url: URL) throws -> [Int16] {
+    let file = try AVAudioFile(forReading: url)
+    let outFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48000, channels: 2, interleaved: true)!
+    guard let converter = AVAudioConverter(from: file.processingFormat, to: outFormat) else { throw CocoaError(.fileReadUnsupportedScheme) }
+    let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192)!
+    let output = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: 8192)!
+    var samples: [Int16] = []
+    var finished = false
+    while !finished {
+        var failure: NSError?
+        let status = converter.convert(to: output, error: &failure) { _, inputStatus in
+            if (try? file.read(into: input)) != nil, input.frameLength > 0 { inputStatus.pointee = .haveData; return input }
+            inputStatus.pointee = .endOfStream
+            return nil
+        }
+        if let failure { throw failure }
+        samples += UnsafeBufferPointer(start: output.int16ChannelData![0], count: Int(output.frameLength) * 2)
+        finished = status == .endOfStream || status == .error
+    }
+    samples.removeLast(samples.count % 960) // whole 10 ms frames only
+    return samples
 }
