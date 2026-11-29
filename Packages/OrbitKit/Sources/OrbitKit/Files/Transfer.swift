@@ -1,0 +1,57 @@
+import Foundation
+
+public enum TransferDirection: Sendable { case incoming, outgoing }
+
+/// A running transfer, for UI. `progress` is the overall `Progress` (one child per file); `progress.cancel()` aborts it.
+public struct Transfer: Identifiable, @unchecked Sendable { // Progress is thread-safe
+    public let id: String
+    public let direction: TransferDirection
+    public let peerName: String
+    public let title: String
+    public let progress: Progress
+}
+
+/// What an incoming offer is asking for, after the peer has been identified as paired.
+public struct IncomingDrop: Sendable, Equatable {
+    public let id: String, peerID: String, peerName: String
+    public let items: [OfferedFile]
+
+    public var title: String {
+        items.count == 1 ? FileName.sanitize(items[0].name) : "\(items.count) files"
+    }
+}
+
+public enum DropDecision: Sendable, Equatable {
+    /// Accepted by the per-device setting, without asking.
+    case autoAccept
+    /// Accepted by the user.
+    case accept
+    case acceptAndOpen
+    case decline
+    public var accepted: Bool { self != .decline }
+}
+
+public struct TransferOutcome: Sendable, Equatable {
+    public var files: [FileResult] = []
+    public var declined = false
+    public var error: String?
+    public var decision: DropDecision?
+    public var ok: Bool { !declined && error == nil && !files.isEmpty && files.allSatisfy(\.ok) }
+}
+
+/// The app's side of transfers: decides on offers and observes progress.
+@MainActor public protocol TransferDelegate: AnyObject, Sendable {
+    func decide(_ drop: IncomingDrop) async -> DropDecision
+    func transferBegan(_ transfer: Transfer)
+    func transferEnded(_ transfer: Transfer, _ outcome: TransferOutcome)
+}
+
+public enum TransferSettings {
+    public static let destinationKey = "orbit.destination"
+
+    /// `~/Downloads/Orbit` unless overridden in UserDefaults.
+    public static func destination(defaults: UserDefaults = .standard) -> URL {
+        defaults.string(forKey: destinationKey).map { URL(filePath: ($0 as NSString).expandingTildeInPath) }
+            ?? URL.downloadsDirectory.appending(path: "Orbit")
+    }
+}

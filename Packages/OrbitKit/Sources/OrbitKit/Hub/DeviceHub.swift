@@ -25,6 +25,7 @@ public final class DeviceHub {
     private let deviceName: String
     private let identity: Identity
     private let store: PairedStore
+    public let receiver: FileReceiver
     private var session = PairingSession()
     private var pairingGeneration = 0
     private let pairingOpen = OSAllocatedUnfairLock(initialState: false) // read by the TLS verify block off the main actor
@@ -33,8 +34,10 @@ public final class DeviceHub {
     private var browser: Browser?
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "hub")
 
-    public init(identity: Identity, deviceID: String, deviceName: String, store: PairedStore = PairedStore()) {
+    public init(identity: Identity, deviceID: String, deviceName: String, store: PairedStore = PairedStore(),
+                destination: @escaping @Sendable () -> URL = { TransferSettings.destination() }) {
         self.identity = identity; self.deviceID = deviceID; self.deviceName = deviceName; self.store = store
+        receiver = FileReceiver(identity: identity, store: store, destination: destination)
         paired = store.devices
     }
 
@@ -148,6 +151,8 @@ public final class DeviceHub {
                     paired = store.devices
                     conn.cancel()
                 }
+            case .message(let m) where m.isFileMessage:
+                if let id = state.authenticatedID { receiver.handle(m, peerID: id, via: conn) }
             case .message(let other):
                 log.debug("unhandled message \(String(describing: other), privacy: .public)")
             case .closed(let reason):

@@ -4,6 +4,20 @@ public enum DeviceKind: String, Codable, Sendable, CaseIterable {
     case mac, phone, tablet
 }
 
+/// One file in an offer. `kind` is reserved (always "file"); text and URLs ride top-level in `drop_offer`.
+public struct OfferedFile: Codable, Equatable, Sendable {
+    public var fid: String, name: String, size: Int, sha256: String, kind: String
+    public init(fid: String, name: String, size: Int, sha256: String, kind: String = "file") {
+        self.fid = fid; self.name = name; self.size = size; self.sha256 = sha256; self.kind = kind
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(fid: try c.decode(String.self, forKey: .fid), name: try c.decode(String.self, forKey: .name),
+                  size: try c.decode(Int.self, forKey: .size), sha256: try c.decode(String.self, forKey: .sha256),
+                  kind: try c.decodeIfPresent(String.self, forKey: .kind) ?? "file")
+    }
+}
+
 /// Control-channel message (PROTOCOL.md §3.3). Unknown `t` values decode to `.unknown` and are ignored.
 public enum Message: Codable, Equatable, Sendable {
     case hello(id: String, name: String, kind: DeviceKind, v: Int, caps: [String])
@@ -90,6 +104,14 @@ public enum Message: Codable, Equatable, Sendable {
         case .unpair: try c.encode("unpair", forKey: .t)
         case let .error(code, msg): try c.encode("error", forKey: .t); try c.encode(code, forKey: .code); try c.encode(msg, forKey: .msg)
         case .unknown: try c.encode("unknown", forKey: .t)
+        }
+    }
+
+    /// File-transfer messages (offers go to the receiving side, answers to the sending side).
+    public var isFileMessage: Bool {
+        switch self {
+        case .fileOffer, .fileAccept, .fileReject, .fileDone: true
+        default: false
         }
     }
 
