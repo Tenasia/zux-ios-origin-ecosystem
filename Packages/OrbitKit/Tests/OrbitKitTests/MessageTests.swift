@@ -1,0 +1,34 @@
+import Testing
+import Foundation
+@testable import OrbitKit
+
+@Suite struct MessageTests {
+    static let all: [Message] = [
+        .hello(id: "id-1", name: "Mac", kind: .mac, v: 1, caps: ["audio_rx", "file"]),
+        .pairProof(mac: "abcd"), .ping(ts: 1), .pong(ts: 2),
+        .audioOffer(sid: "s", rate: 48000, ch: 2, fmt: "s16le", frameMs: 10),
+        .audioAccept(sid: "s", udpPort: 5000, key: "a2V5", salt: "c2FsdA=="), .audioStop(sid: "s"),
+        .fileOffer(fid: "f", name: "a.txt", size: 3, sha256: "00"), .fileAccept(fid: "f", port: 9),
+        .fileReject(fid: "f", reason: "no"), .fileDone(fid: "f", ok: true),
+        .screenOffer(sid: "s", codec: "h264", w: 1280, h: 720, fps: 30), .screenAccept(sid: "s", port: 7),
+        .screenStop(sid: "s"), .unpair, .error(code: "e", msg: "m"),
+    ]
+
+    @Test(arguments: all) func roundTrips(_ m: Message) throws {
+        #expect(try Message.decode(json: m.jsonData()) == m)
+        var d = FrameDecoder()
+        let frames = try d.append(m.framed())
+        #expect(try Message.decode(json: frames[0]) == m)
+    }
+
+    @Test func unknownTypeIsIgnoredNotFatal() throws {
+        let m = try Message.decode(json: Data(#"{"t":"from_the_future","x":1}"#.utf8))
+        #expect(m == .unknown)
+        #expect(try Message.decode(json: Data(#"{"nothing":1}"#.utf8)) == .unknown)
+    }
+
+    @Test func helloWithoutCapsDefaultsEmpty() throws {
+        let m = try Message.decode(json: Data(#"{"t":"hello","id":"i","name":"n","kind":"tablet","v":1}"#.utf8))
+        #expect(m == .hello(id: "i", name: "n", kind: .tablet, v: 1, caps: []))
+    }
+}

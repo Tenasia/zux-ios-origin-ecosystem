@@ -1,0 +1,109 @@
+import Foundation
+
+public enum DeviceKind: String, Codable, Sendable, CaseIterable {
+    case mac, phone, tablet
+}
+
+/// Control-channel message (PROTOCOL.md §3.3). Unknown `t` values decode to `.unknown` and are ignored.
+public enum Message: Codable, Equatable, Sendable {
+    case hello(id: String, name: String, kind: DeviceKind, v: Int, caps: [String])
+    case pairProof(mac: String)
+    case ping(ts: Int64)
+    case pong(ts: Int64)
+    case audioOffer(sid: String, rate: Int, ch: Int, fmt: String, frameMs: Int)
+    case audioAccept(sid: String, udpPort: Int, key: String, salt: String)
+    case audioStop(sid: String)
+    case fileOffer(fid: String, name: String, size: Int, sha256: String)
+    case fileAccept(fid: String, port: Int)
+    case fileReject(fid: String, reason: String)
+    case fileDone(fid: String, ok: Bool)
+    case screenOffer(sid: String, codec: String, w: Int, h: Int, fps: Int)
+    case screenAccept(sid: String, port: Int)
+    case screenStop(sid: String)
+    case unpair
+    case error(code: String, msg: String)
+    case unknown
+
+    private enum K: String, CodingKey {
+        case t, id, name, kind, v, caps, mac, ts, sid, rate, ch, fmt, frame_ms, udp_port, key, salt
+        case fid, size, sha256, port, reason, ok, codec, w, h, fps, code, msg
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: K.self)
+        switch try c.decodeIfPresent(String.self, forKey: .t) ?? "" {
+        case "hello": self = .hello(id: try c.decode(String.self, forKey: .id), name: try c.decode(String.self, forKey: .name),
+                                    kind: try c.decode(DeviceKind.self, forKey: .kind), v: try c.decode(Int.self, forKey: .v),
+                                    caps: try c.decodeIfPresent([String].self, forKey: .caps) ?? [])
+        case "pair_proof": self = .pairProof(mac: try c.decode(String.self, forKey: .mac))
+        case "ping": self = .ping(ts: try c.decode(Int64.self, forKey: .ts))
+        case "pong": self = .pong(ts: try c.decode(Int64.self, forKey: .ts))
+        case "audio_offer": self = .audioOffer(sid: try c.decode(String.self, forKey: .sid), rate: try c.decode(Int.self, forKey: .rate),
+                                               ch: try c.decode(Int.self, forKey: .ch), fmt: try c.decode(String.self, forKey: .fmt),
+                                               frameMs: try c.decode(Int.self, forKey: .frame_ms))
+        case "audio_accept": self = .audioAccept(sid: try c.decode(String.self, forKey: .sid), udpPort: try c.decode(Int.self, forKey: .udp_port),
+                                                 key: try c.decode(String.self, forKey: .key), salt: try c.decode(String.self, forKey: .salt))
+        case "audio_stop": self = .audioStop(sid: try c.decode(String.self, forKey: .sid))
+        case "file_offer": self = .fileOffer(fid: try c.decode(String.self, forKey: .fid), name: try c.decode(String.self, forKey: .name),
+                                             size: try c.decode(Int.self, forKey: .size), sha256: try c.decode(String.self, forKey: .sha256))
+        case "file_accept": self = .fileAccept(fid: try c.decode(String.self, forKey: .fid), port: try c.decode(Int.self, forKey: .port))
+        case "file_reject": self = .fileReject(fid: try c.decode(String.self, forKey: .fid), reason: try c.decode(String.self, forKey: .reason))
+        case "file_done": self = .fileDone(fid: try c.decode(String.self, forKey: .fid), ok: try c.decode(Bool.self, forKey: .ok))
+        case "screen_offer": self = .screenOffer(sid: try c.decode(String.self, forKey: .sid), codec: try c.decode(String.self, forKey: .codec),
+                                                 w: try c.decode(Int.self, forKey: .w), h: try c.decode(Int.self, forKey: .h),
+                                                 fps: try c.decode(Int.self, forKey: .fps))
+        case "screen_accept": self = .screenAccept(sid: try c.decode(String.self, forKey: .sid), port: try c.decode(Int.self, forKey: .port))
+        case "screen_stop": self = .screenStop(sid: try c.decode(String.self, forKey: .sid))
+        case "unpair": self = .unpair
+        case "error": self = .error(code: try c.decode(String.self, forKey: .code), msg: try c.decode(String.self, forKey: .msg))
+        default: self = .unknown
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: K.self)
+        switch self {
+        case let .hello(id, name, kind, v, caps):
+            try c.encode("hello", forKey: .t); try c.encode(id, forKey: .id); try c.encode(name, forKey: .name)
+            try c.encode(kind, forKey: .kind); try c.encode(v, forKey: .v); try c.encode(caps, forKey: .caps)
+        case let .pairProof(mac): try c.encode("pair_proof", forKey: .t); try c.encode(mac, forKey: .mac)
+        case let .ping(ts): try c.encode("ping", forKey: .t); try c.encode(ts, forKey: .ts)
+        case let .pong(ts): try c.encode("pong", forKey: .t); try c.encode(ts, forKey: .ts)
+        case let .audioOffer(sid, rate, ch, fmt, frameMs):
+            try c.encode("audio_offer", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(rate, forKey: .rate)
+            try c.encode(ch, forKey: .ch); try c.encode(fmt, forKey: .fmt); try c.encode(frameMs, forKey: .frame_ms)
+        case let .audioAccept(sid, udpPort, key, salt):
+            try c.encode("audio_accept", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(udpPort, forKey: .udp_port)
+            try c.encode(key, forKey: .key); try c.encode(salt, forKey: .salt)
+        case let .audioStop(sid): try c.encode("audio_stop", forKey: .t); try c.encode(sid, forKey: .sid)
+        case let .fileOffer(fid, name, size, sha256):
+            try c.encode("file_offer", forKey: .t); try c.encode(fid, forKey: .fid); try c.encode(name, forKey: .name)
+            try c.encode(size, forKey: .size); try c.encode(sha256, forKey: .sha256)
+        case let .fileAccept(fid, port): try c.encode("file_accept", forKey: .t); try c.encode(fid, forKey: .fid); try c.encode(port, forKey: .port)
+        case let .fileReject(fid, reason): try c.encode("file_reject", forKey: .t); try c.encode(fid, forKey: .fid); try c.encode(reason, forKey: .reason)
+        case let .fileDone(fid, ok): try c.encode("file_done", forKey: .t); try c.encode(fid, forKey: .fid); try c.encode(ok, forKey: .ok)
+        case let .screenOffer(sid, codec, w, h, fps):
+            try c.encode("screen_offer", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(codec, forKey: .codec)
+            try c.encode(w, forKey: .w); try c.encode(h, forKey: .h); try c.encode(fps, forKey: .fps)
+        case let .screenAccept(sid, port): try c.encode("screen_accept", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(port, forKey: .port)
+        case let .screenStop(sid): try c.encode("screen_stop", forKey: .t); try c.encode(sid, forKey: .sid)
+        case .unpair: try c.encode("unpair", forKey: .t)
+        case let .error(code, msg): try c.encode("error", forKey: .t); try c.encode(code, forKey: .code); try c.encode(msg, forKey: .msg)
+        case .unknown: try c.encode("unknown", forKey: .t)
+        }
+    }
+
+    /// JSON with sorted keys, so the bytes are deterministic (golden vectors).
+    public func jsonData() throws -> Data {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try e.encode(self)
+    }
+
+    public static func decode(json: Data) throws -> Message {
+        try JSONDecoder().decode(Message.self, from: json)
+    }
+
+    /// Length-prefixed frame ready to write to the control channel.
+    public func framed() throws -> Data { try Frame.encode(jsonData()) }
+}
