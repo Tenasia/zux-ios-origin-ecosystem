@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import os
+import OSLog
 import UserNotifications
 import notify
 import OrbitKit
@@ -121,6 +122,31 @@ final class AppModel: TransferDelegate {
 
     func cancelPairing() { hub?.cancelPairing() }
     func unpair(_ device: PairedDevice) { hub?.unpair(id: device.id) }
+
+    // MARK: Diagnostics
+
+    /// The last `count` Orbit log lines of this process.
+    private func recentLogs(_ count: Int = 200) -> [String] {
+        guard let store = try? OSLogStore(scope: .currentProcessIdentifier),
+              let entries = try? store.getEntries(at: store.position(timeIntervalSinceLatestBoot: 0)) else { return ["(log store unavailable)"] }
+        let lines = entries.compactMap { $0 as? OSLogEntryLog }.filter { $0.subsystem == "com.tenasia.orbit" }
+            .map { "\($0.date.formatted(.iso8601.time(includingFractionalSeconds: true))) [\($0.category)] \($0.composedMessage)" }
+        return Array(lines.suffix(count))
+    }
+
+    func diagnosticsText() -> String {
+        let info = Bundle.main.infoDictionary
+        return Diagnostics.text(appVersion: info?["CFBundleShortVersionString"] as? String ?? "?", build: info?["CFBundleVersion"] as? String ?? "?",
+                                os: ProcessInfo.processInfo.operatingSystemVersionString, deviceID: hub?.deviceID ?? "none", paired: paired,
+                                online: hub?.online ?? [], port: hub?.port, listenerState: hub?.listenerState ?? "no hub",
+                                path: hub?.lastPath ?? "unknown", logs: recentLogs())
+    }
+
+    func copyDiagnostics() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(diagnosticsText(), forType: .string)
+        log.notice("diagnostics copied to the clipboard")
+    }
 
     // MARK: Sending
 
@@ -275,6 +301,7 @@ final class AppModel: TransferDelegate {
     private func setUpAudioDebug(_ hub: DeviceHub) {
         let mixer = hub.audio.mixer
         if CommandLine.arguments.contains("--mute-output") { mixer.masterVolume = 0 }
+        Self.onDarwinNotification("orbit.debug.diagnostics") { [weak self] in self?.copyDiagnostics() }
         // `orbit.debug.path.changed` replays an interface change through the same handler NWPathMonitor drives (no network is touched).
         var simulated = 0
         Self.onDarwinNotification("orbit.debug.path.changed") { [weak self] in

@@ -165,6 +165,7 @@ struct SettingsView: View {
                 if let error = model.loginItem.error { Text(error).font(.caption).foregroundStyle(.red) }
             }
             Button("Permissions and setup…") { model.showOnboarding() }
+            Button("Copy Diagnostics") { model.copyDiagnostics() }
             Picker("Audio output", selection: $output) {
                 Text("System default").tag(String?.none)
                 ForEach(model.outputDevices) { Text($0.name).tag(Optional($0.uid)) }
