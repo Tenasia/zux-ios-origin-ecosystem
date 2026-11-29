@@ -43,15 +43,18 @@ public struct FileIdentityStore: IdentityStore {
 
     public func loadOrCreate() throws -> Identity {
         let fm = FileManager.default
-        if !fm.fileExists(atPath: p12URL.path) || !fm.fileExists(atPath: passwordURL.path) { try create() }
-        return try load()
+        if fm.fileExists(atPath: p12URL.path), fm.fileExists(atPath: passwordURL.path) { return try load() }
+        // About 1 in 130 freshly generated keys yields a PKCS#12 that SecPKCS12Import reads without an identity (data-dependent,
+        // not a race), so check a new identity by loading it and generate another key if needed.
+        var failure: Error = IdentityError.certificate("cannot create identity")
+        for _ in 0..<5 {
+            try create()
+            do { return try load() } catch { failure = error }
+        }
+        throw failure
     }
 
-    // SecPKCS12Import in memory-only mode is not safe to run concurrently (it sporadically returns no identity).
-    private static let importLock = NSLock()
-
     private func load() throws -> Identity {
-        Self.importLock.lock(); defer { Self.importLock.unlock() }
         let password = String(decoding: try Data(contentsOf: passwordURL), as: UTF8.self)
         var items: CFArray?
         let status = SecPKCS12Import(try Data(contentsOf: p12URL) as CFData,
