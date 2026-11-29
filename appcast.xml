@@ -50,5 +50,13 @@
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <enclosure url="https://github.com/Tenasia/zux-ios-origin-ecosystem/releases/download/v0.5.0/Orbit-0.5.0.zip" type="application/octet-stream" sparkle:edSignature="x2XE2TFoQLl4I9/41MminQD07UWfhF9xb4S0HHsl3tZKvYjn2/t6KvCiSb8ogaH7mW6SXW+3uSQ0uxIv1HioBQ==" length="5350968" />
     </item>
+    <item>
+      <title>Version 0.6.0</title>
+      <pubDate>Sun, 29 Nov 2026 11:29:28 +0000</pubDate>
+      <sparkle:version>54</sparkle:version>
+      <sparkle:shortVersionString>0.6.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/Tenasia/zux-ios-origin-ecosystem/releases/download/v0.6.0/Orbit-0.6.0.zip" type="application/octet-stream" sparkle:edSignature="w4VgFO5mSPETKSignXBgwiXCd9cnJvEnRK/1evLmd+H4LfiTcuSYeV58KeVKdOLdwkWbc90j84K9XT/fMLWhAw==" length="5471435" />
+    </item>
   </channel>
 </rss>
