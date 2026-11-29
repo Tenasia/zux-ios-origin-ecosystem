@@ -1,0 +1,196 @@
+import Foundation
+import Network
+import Observation
+import os
+
+/// Mac-side owner of discovery, the control listener, pairing and per-device connections.
+/// Peers (phones/tablets) initiate connections; this side listens, so there is exactly one connection per paired device.
+@MainActor @Observable
+public final class DeviceHub {
+    public private(set) var paired: [PairedDevice]
+    public private(set) var online: Set<String> = []
+    public private(set) var pairingCode: String?
+    /// Latest discovery/listener failure (for example Local Network permission denied).
+    public private(set) var lastError: String?
+    public private(set) var port: UInt16?
+    private var discovered: [DiscoveredPeer] = []
+
+    /// Discovered peers that are not paired yet.
+    public var nearby: [DiscoveredPeer] {
+        let ids = Set(paired.map(\.id))
+        return discovered.filter { !ids.contains($0.id) }
+    }
+
+    public let deviceID: String
+    private let deviceName: String
+    private let identity: Identity
+    private let store: PairedStore
+    private var session = PairingSession()
+    private var pairingGeneration = 0
+    private let pairingOpen = OSAllocatedUnfairLock(initialState: false) // read by the TLS verify block off the main actor
+    private var connections: [String: PeerConnection] = [:]
+    private var advertiser: Advertiser?
+    private var browser: Browser?
+    private let log = Logger(subsystem: "com.tenasia.orbit", category: "hub")
+
+    public init(identity: Identity, deviceID: String, deviceName: String, store: PairedStore = PairedStore()) {
+        self.identity = identity; self.deviceID = deviceID; self.deviceName = deviceName; self.store = store
+        paired = store.devices
+    }
+
+    public func start() async {
+        let store = store, open = pairingOpen
+        let params = TLS.parameters(identity: identity) { fp in
+            open.withLock { $0 } || store.devices.contains { $0.fingerprint == fp.hex }
+        }
+        do {
+            let adv = try Advertiser(parameters: params, info: DeviceInfo(id: deviceID, name: deviceName, kind: .mac, fingerprintHex: identity.fingerprintHex))
+            advertiser = adv
+            port = try await adv.start()
+            log.notice("listening on port \(self.port ?? 0, privacy: .public) as \(self.deviceID, privacy: .public)")
+            Task { for await c in adv.connections { self.accept(c) } }
+        } catch { fail("listener: \(error)") }
+
+        let b = Browser(ignoringID: deviceID)
+        browser = b
+        b.start()
+        Task { for await peers in b.peers { self.discovered = peers } }
+        Task { for await e in b.errors { self.fail("discovery: \(e)") } }
+    }
+
+    // MARK: Pairing
+
+    /// Starts a one-time code (valid 2 minutes). Nil while locked out.
+    @discardableResult
+    public func beginPairing() -> String? {
+        guard let code = session.start() else { fail("pairing locked out, try again in a minute"); return nil }
+        pairingOpen.withLock { $0 = true }
+        pairingCode = code
+        pairingGeneration += 1
+        let generation = pairingGeneration, ttl = session.ttl
+        Task {
+            try? await Task.sleep(for: .seconds(ttl))
+            if generation == pairingGeneration { cancelPairing() }
+        }
+        return code
+    }
+
+    public func cancelPairing() {
+        session.cancel()
+        pairingOpen.withLock { $0 = false }
+        pairingCode = nil
+    }
+
+    /// Content of the pairing QR code (PROTOCOL.md §3.2).
+    public var pairingURI: String? {
+        guard let code = pairingCode, let port, let host = Self.localIPv4() else { return nil }
+        var c = URLComponents()
+        c.scheme = "orbit"; c.host = "pair"
+        c.queryItems = [("id", deviceID), ("host", host), ("port", String(port)), ("fp", identity.fingerprintHex), ("code", code)]
+            .map { URLQueryItem(name: $0.0, value: $0.1) }
+        return c.string
+    }
+
+    public func unpair(id: String) {
+        connections[id]?.send(.unpair)
+        try? store.remove(id: id)
+        paired = store.devices
+        // Give the unpair frame a moment to flush before dropping the connection.
+        if let c = connections[id] { Task { try? await Task.sleep(for: .milliseconds(200)); c.cancel() } }
+    }
+
+    // MARK: Connections
+
+    private func accept(_ nw: NWConnection) {
+        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: []))
+        conn.start()
+        Task { await run(conn) }
+    }
+
+    private func run(_ conn: PeerConnection) async {
+        let state = ConnState()
+        // An inbound connection that has not authenticated soon is dropped (pairing mode accepts any certificate).
+        Task { try? await Task.sleep(for: .seconds(10)); if state.authenticatedID == nil { conn.cancel() } }
+
+        for await event in conn.events {
+            switch event {
+            case .ready(let fp): state.peerFP = fp
+            case .message(.hello(let id, let name, let kind, _, _)):
+                state.peer = (id, name, kind)
+                if let fp = state.peerFP, let known = store.device(id: id), known.fingerprint == fp.hex {
+                    state.authenticatedID = id
+                    markOnline(id, conn)
+                } else if !session.isActive() {
+                    conn.send(.error(code: "not_paired", msg: "device is not paired"))
+                    conn.cancel()
+                }
+            case .message(.pairProof(let mac)):
+                guard let peer = state.peer, let fp = state.peerFP, state.authenticatedID == nil else { break }
+                let code = session.code
+                let outcome = session.verify(peerProofHex: mac, fpMac: identity.fingerprint, fpPeer: fp)
+                pairingOpen.withLock { $0 = false }
+                pairingCode = nil
+                guard outcome == .ok, let code else {
+                    log.notice("pairing failed: \(String(describing: outcome), privacy: .public)")
+                    conn.send(.error(code: "pair_failed", msg: "\(outcome)"))
+                    conn.cancel()
+                    break
+                }
+                try? store.upsert(PairedDevice(id: peer.id, name: peer.name, kind: peer.kind, fingerprint: fp.hex))
+                paired = store.devices
+                log.notice("paired with \(peer.name, privacy: .public) (\(peer.id, privacy: .public))")
+                conn.send(.pairProof(mac: PairingProof.mac(code: code, fpMac: identity.fingerprint, fpPeer: fp).hex))
+                state.authenticatedID = peer.id
+                markOnline(peer.id, conn)
+            case .message(.unpair):
+                if let id = state.authenticatedID {
+                    try? store.remove(id: id)
+                    paired = store.devices
+                    conn.cancel()
+                }
+            case .message(let other):
+                log.debug("unhandled message \(String(describing: other), privacy: .public)")
+            case .closed(let reason):
+                if let id = state.authenticatedID, connections[id] === conn {
+                    connections[id] = nil
+                    online.remove(id)
+                    log.notice("offline \(id, privacy: .public): \(reason, privacy: .public)")
+                }
+            }
+        }
+    }
+
+    @MainActor private final class ConnState {
+        var peerFP: Data?
+        var peer: (id: String, name: String, kind: DeviceKind)?
+        var authenticatedID: String?
+    }
+
+    private func markOnline(_ id: String, _ conn: PeerConnection) {
+        if let old = connections[id], old !== conn { old.cancel() }
+        connections[id] = conn
+        online.insert(id)
+        log.notice("online \(id, privacy: .public)")
+    }
+
+    private func fail(_ message: String) {
+        lastError = message
+        log.error("\(message, privacy: .public)")
+    }
+
+    /// First private-range IPv4 address on an up interface (en0 and friends), for the pairing QR.
+    static func localIPv4() -> String? {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return nil }
+        defer { freeifaddrs(head) }
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let a = p.pointee
+            guard let addr = a.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET), a.ifa_flags & UInt32(IFF_UP | IFF_LOOPBACK) == UInt32(IFF_UP) else { continue }
+            var buf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &buf, socklen_t(buf.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: buf)
+            if ip.hasPrefix("192.168.") || ip.hasPrefix("10.") || ip.hasPrefix("172.") { return ip }
+        }
+        return nil
+    }
+}
