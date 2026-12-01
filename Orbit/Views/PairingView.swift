@@ -7,7 +7,7 @@ struct PairingView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Text("Pair a device").font(.headline)
+            Text(model.pairingTargetName.map { "Pair with \($0)" } ?? "Pair a device").font(.headline)
             if let uri = model.pairingURI, let qr = Self.qrImage(uri) {
                 Image(nsImage: qr).interpolation(.none).resizable().frame(width: 180, height: 180)
             }

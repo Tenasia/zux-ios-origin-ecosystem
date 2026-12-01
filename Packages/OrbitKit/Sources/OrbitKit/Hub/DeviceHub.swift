@@ -10,6 +10,7 @@ public final class DeviceHub {
     public private(set) var paired: [PairedDevice]
     public private(set) var online: Set<String> = []
     public private(set) var pairingCode: String?
+    public private(set) var pairingTarget: DiscoveredPeer?
     /// Latest discovery/listener failure (for example Local Network permission denied).
     public private(set) var lastError: String?
     public private(set) var port: UInt16?
@@ -31,6 +32,7 @@ public final class DeviceHub {
     public let audio: AudioReceiver
     /// Device-to-Mac screen mirroring.
     public let screen: ScreenReceiver
+    public let screenSender: ScreenSender
     /// Mac-to-device audio.
     public let tx: AudioSender
     /// `hello` caps of each online device.
@@ -38,7 +40,8 @@ public final class DeviceHub {
     private let sender: FileSender
     private var session = PairingSession()
     private var pairingGeneration = 0
-    private let pairingOpen = OSAllocatedUnfairLock(initialState: false) // read by the TLS verify block off the main actor
+    private struct PairingGate: Sendable { var open = false; var fingerprintPrefix: String? }
+    private let pairingGate = OSAllocatedUnfairLock(initialState: PairingGate()) // read by the TLS verify block off the main actor
     private var connections: [String: PeerConnection] = [:]
     private var advertiser: Advertiser?
     private var browser: Browser?
@@ -63,6 +66,7 @@ public final class DeviceHub {
         sender = FileSender(identity: identity, store: store)
         audio = AudioReceiver(mixer: mixer, store: store)
         screen = ScreenReceiver(identity: identity, store: store)
+        screenSender = ScreenSender(identity: identity)
         tx = AudioSender(mode: audioMode, makeSource: capture)
         paired = store.devices
     }
@@ -89,9 +93,10 @@ public final class DeviceHub {
         advertiser?.stop(); advertiser = nil
         listenerState = "starting"
         log.notice("listener starting (\(reason, privacy: .public)), preferred port \(self.port.map(String.init) ?? "any", privacy: .public)")
-        let store = store, open = pairingOpen
+        let store = store, gate = pairingGate
         let params = TLS.parameters(identity: identity) { fp in
-            open.withLock { $0 } || store.devices.contains { $0.fingerprint == fp.hex }
+            gate.withLock { $0.open && ($0.fingerprintPrefix.map { fp.hex.hasPrefix($0) } ?? true) }
+                || store.devices.contains { $0.fingerprint == fp.hex }
         }
         params.allowLocalEndpointReuse = true
         let info = DeviceInfo(id: deviceID, name: deviceName, kind: .mac, fingerprintHex: identity.fingerprintHex)
@@ -177,9 +182,10 @@ public final class DeviceHub {
 
     /// Starts a one-time code (valid 2 minutes). Nil while locked out.
     @discardableResult
-    public func beginPairing() -> String? {
+    public func beginPairing(target: DiscoveredPeer? = nil) -> String? {
         guard let code = session.start() else { fail("pairing locked out, try again in a minute"); return nil }
-        pairingOpen.withLock { $0 = true }
+        pairingTarget = target
+        pairingGate.withLock { $0 = PairingGate(open: true, fingerprintPrefix: target?.fingerprintPrefix) }
         pairingCode = code
         pairingGeneration += 1
         let generation = pairingGeneration, ttl = session.ttl
@@ -192,7 +198,8 @@ public final class DeviceHub {
 
     public func cancelPairing() {
         session.cancel()
-        pairingOpen.withLock { $0 = false }
+        pairingGate.withLock { $0 = PairingGate() }
+        pairingTarget = nil
         pairingCode = nil
     }
 
@@ -237,6 +244,13 @@ public final class DeviceHub {
         tx.start(peerID: id, peerName: peer.name, peerHost: conn.remoteHost, owner: conn) { conn.send($0) }
     }
 
+    public func supportsScreenRx(_ id: String) -> Bool { capabilities[id]?.contains("screen_rx") == true }
+
+    public func shareScreen(id: String, source: any ScreenSource, width: Int, height: Int, fps: Int, codec: ScreenCodec) {
+        guard let conn = connections[id], supportsScreenRx(id), let peer = store.device(id: id) else { source.stop(); return }
+        screenSender.start(peer: peer, via: conn, source: source, width: width, height: height, fps: fps, codec: codec)
+    }
+
     public func unpair(id: String) {
         connections[id]?.send(.unpair)
         try? store.remove(id: id)
@@ -244,6 +258,7 @@ public final class DeviceHub {
         audio.teardown(peerID: id, reason: "unpaired", notify: false)
         tx.stop(peerID: id, reason: "unpaired", notify: false)
         screen.teardown(peerID: id, reason: "unpaired")
+        if screenSender.sharing == id { screenSender.stop() }
         // Give the unpair frame a moment to flush before dropping the connection.
         if let c = connections[id] { Task { try? await Task.sleep(for: .milliseconds(200)); c.cancel() } }
     }
@@ -263,7 +278,7 @@ public final class DeviceHub {
     // MARK: Connections
 
     private func accept(_ nw: NWConnection) {
-        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file", "screen_rx"]))
+        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file", "screen_rx", "screen_tx"]))
         conn.start()
         Task { await run(conn) }
     }
@@ -277,6 +292,7 @@ public final class DeviceHub {
             switch event {
             case .ready(let fp): state.peerFP = fp
             case .message(.hello(let id, let name, let kind, _, let caps)):
+                guard state.peer == nil else { break }
                 state.peer = (id, name, kind)
                 state.caps = caps
                 if let fp = state.peerFP, let known = store.device(id: id), known.fingerprint == fp.hex {
@@ -287,18 +303,31 @@ public final class DeviceHub {
                     conn.cancel()
                 }
             case .message(.pairProof(let mac)):
-                guard let peer = state.peer, let fp = state.peerFP, state.authenticatedID == nil else { break }
+                guard session.isActive(), !state.attemptedPairing, let peer = state.peer, let fp = state.peerFP else { break }
+                if let target = pairingTarget, target.id != peer.id || !fp.hex.hasPrefix(target.fingerprintPrefix) {
+                    conn.send(.error(code: "pair_failed", msg: "a different device was selected"))
+                    if state.authenticatedID == nil { conn.cancel() }
+                    break
+                }
+                state.attemptedPairing = true
                 let code = session.code
                 let outcome = session.verify(peerProofHex: mac, fpMac: identity.fingerprint, fpPeer: fp)
-                pairingOpen.withLock { $0 = false }
-                pairingCode = nil
+                cancelPairing()
                 guard outcome == .ok, let code else {
                     log.notice("pairing failed: \(String(describing: outcome), privacy: .public)")
                     conn.send(.error(code: "pair_failed", msg: "\(outcome)"))
                     conn.cancel()
                     break
                 }
-                try? store.upsert(PairedDevice(id: peer.id, name: peer.name, kind: peer.kind, fingerprint: fp.hex))
+                var record = store.device(id: peer.id).flatMap { $0.fingerprint == fp.hex ? $0 : nil }
+                    ?? PairedDevice(id: peer.id, name: peer.name, kind: peer.kind, fingerprint: fp.hex)
+                record.name = peer.name
+                record.kind = peer.kind
+                do { try store.upsert(record) } catch {
+                    conn.send(.error(code: "pair_failed", msg: "could not save the device"))
+                    conn.cancel()
+                    break
+                }
                 paired = store.devices
                 log.notice("paired with \(peer.name, privacy: .public) (\(peer.id, privacy: .public))")
                 conn.send(.pairProof(mac: PairingProof.mac(code: code, fpMac: identity.fingerprint, fpPeer: fp).hex))
@@ -319,10 +348,14 @@ public final class DeviceHub {
                     if route.sender { tx.handle(m, peerID: id) }
                 }
             case .message(let m) where m.isScreenMessage:
-                if let id = state.authenticatedID { screen.handle(m, peerID: id, owner: conn) { conn.send($0) } }
+                if let id = state.authenticatedID {
+                    screen.handle(m, peerID: id, owner: conn) { conn.send($0) }
+                    screenSender.handle(m, via: conn)
+                }
             case .message(let other):
                 log.debug("unhandled message \(String(describing: other), privacy: .public)")
             case .closed(let reason):
+                screenSender.connectionClosed(conn)
                 if let id = state.authenticatedID { audio.connectionClosed(peerID: id, owner: conn); tx.connectionClosed(peerID: id, owner: conn); screen.connectionClosed(peerID: id, owner: conn) }
                 if let id = state.authenticatedID, connections[id] === conn {
                     connections[id] = nil
@@ -339,6 +372,7 @@ public final class DeviceHub {
         var peer: (id: String, name: String, kind: DeviceKind)?
         var authenticatedID: String?
         var caps: [String] = []
+        var attemptedPairing = false
     }
 
     private func markOnline(_ id: String, _ conn: PeerConnection, caps: [String]) {

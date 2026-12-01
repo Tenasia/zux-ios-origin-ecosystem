@@ -52,7 +52,10 @@ struct DeviceListView: View {
                     Label("Mirror", systemImage: "rectangle.on.rectangle").font(.caption2).foregroundStyle(Color.accentColor)
                 }
                 Spacer()
-                if model.isOnline(device.id) { AudioControls(model: model, device: device) }
+                if model.isOnline(device.id) {
+                    if model.supportsScreenRx(device.id) { screenControl(device) }
+                    AudioControls(model: model, device: device)
+                }
             }
             .contentShape(Rectangle())
             .onDrop(of: [.fileURL], isTargeted: nil) { providers in model.handleDrop(providers, on: device); return true }
@@ -68,13 +71,39 @@ struct DeviceListView: View {
         if model.nearby.isEmpty {
             Text("No new devices found").foregroundStyle(.secondary)
         }
+        Button("Pair a Device…") { model.beginPairing() }
         ForEach(model.nearby) { peer in
             HStack {
                 Image(systemName: peer.kind.symbol)
                 Text(peer.name)
                 Spacer()
-                Button("Pair") { model.beginPairing() }
+                Button("Pair") { model.beginPairing(with: peer) }
             }
+        }
+    }
+
+    @ViewBuilder private func screenControl(_ device: PairedDevice) -> some View {
+        if model.screenShareTarget == device.id {
+            Button { model.stopScreenShare() } label: {
+                Image(systemName: "stop.circle.fill").foregroundStyle(Color.accentColor)
+            }
+            .buttonStyle(.plain)
+            .help("Stop sharing this Mac’s screen")
+            .accessibilityLabel("Stop screen sharing")
+        } else {
+            Menu {
+                Button("Share a Display…") { model.shareScreen(to: device, window: false) }
+                Button("Share a Window…") { model.shareScreen(to: device, window: true) }
+                if model.extendedDisplayEnabled, device.kind == .tablet {
+                    Button("Share an Extended Display…") { model.extendScreen(to: device) }
+                }
+            } label: { Image(systemName: "display") }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(model.preparingScreenShare || model.screenShareTarget != nil)
+            .help("Share this Mac’s screen")
+            .accessibilityLabel("Share screen with \(device.name)")
         }
     }
 
@@ -87,7 +116,7 @@ struct DeviceListView: View {
                 ForEach(model.onlineDevices) { device in Button(device.name) { model.choose(device) } }
                 Button("Cancel") { model.cancelPending() }
             }
-            if let notice = model.notice { Text(notice).font(.caption).foregroundStyle(.orange) }
+            if let notice = model.notice ?? model.screenShareError { Text(notice).font(.caption).foregroundStyle(.orange) }
         }
         .frame(maxWidth: .infinity, minHeight: 56)
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4]))
@@ -165,6 +194,44 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section("File sharing") {
+                LabeledContent("Download folder") {
+                    Text(model.downloadFolder.path(percentEncoded: false))
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(model.downloadFolder.path)
+                }
+                HStack {
+                    Button("Choose Folder…") { model.chooseDownloadFolder() }
+                    Button("Use Default") { model.resetDownloadFolder() }
+                }
+            }
+            Section("Screen sharing") {
+                Picker("Outgoing video codec", selection: Binding(get: { model.screenCodec }, set: { model.setScreenCodec($0) })) {
+                    Text("HEVC").tag(ScreenCodec.hevc)
+                    Text("H.264").tag(ScreenCodec.h264)
+                }
+                ForEach(model.paired) { device in
+                    Toggle("Accept screen from \(device.name)", isOn: Binding(
+                        get: { device.receiveScreen }, set: { model.setReceiveScreen(device, $0) }
+                    ))
+                }
+            }
+            Section("Labs") {
+                Toggle("Enable extended display sharing", isOn: Binding(
+                    get: { model.extendedDisplayEnabled }, set: { model.setExtendedDisplay($0) }
+                ))
+                if model.extendedDisplayEnabled {
+                    LabeledContent("Extended display size") {
+                        TextField("Width", value: Binding(get: { model.extendedWidth },
+                            set: { model.setExtendedSize(width: $0, height: model.extendedHeight) }), format: .number.grouping(.never))
+                            .frame(width: 64).accessibilityLabel("Width in pixels")
+                        Text("×")
+                        TextField("Height", value: Binding(get: { model.extendedHeight },
+                            set: { model.setExtendedSize(width: model.extendedWidth, height: $0) }), format: .number.grouping(.never))
+                            .frame(width: 64).accessibilityLabel("Height in pixels")
+                    }
+                }
+            }
             Section {
                 Toggle("Launch at login", isOn: Binding(get: { model.loginItem.isOn }, set: { model.loginItem.setEnabled($0) }))
                 if model.loginItem.status == .requiresApproval {
@@ -199,7 +266,7 @@ struct SettingsView: View {
             .onChange(of: latency) { _, ms in model.setLatency(ms: ms) }
         }
         .formStyle(.grouped)
-        .frame(width: 420).padding()
+        .frame(width: 510, height: 570).padding()
         .onAppear { output = model.outputUID; latency = model.latencyMs; model.loginItem.refresh() }
     }
 }

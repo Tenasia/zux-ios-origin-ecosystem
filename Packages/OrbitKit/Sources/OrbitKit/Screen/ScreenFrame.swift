@@ -1,5 +1,7 @@
 import Foundation
 
+public enum ScreenCodec: String, CaseIterable, Sendable { case h264, hevc }
+
 public enum ScreenFrameType: UInt8, Sendable { case config = 0, keyframe = 1, frame = 2 }
 
 /// One unit of the screen stream (PROTOCOL.md §6). `payload` is Annex-B.
@@ -26,9 +28,9 @@ public enum ScreenFraming {
         return out
     }
 
-    /// Checks a screen offer: H.264 only for now, at most 4096 x 4096 and 120 fps.
+    /// Checks a screen offer: at most 4096 x 4096 and 120 fps.
     public static func validate(codec: String, w: Int, h: Int, fps: Int) -> String? {
-        guard codec == "h264" else { return "unsupported codec \(codec)" }
+        guard ScreenCodec(rawValue: codec) != nil else { return "unsupported codec \(codec)" }
         guard (16...4096).contains(w), (16...4096).contains(h) else { return "bad size \(w)x\(h)" }
         guard (1...120).contains(fps) else { return "bad fps \(fps)" }
         return nil

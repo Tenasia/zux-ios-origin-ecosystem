@@ -58,8 +58,8 @@ public enum TransferSettings {
     public static let destinationKey = "orbit.destination"
 
     /// `~/Downloads/Orbit` unless overridden in UserDefaults.
-    public static func destination(defaults: UserDefaults = .standard) -> URL {
+    public static func destination(defaults: UserDefaults = .standard, fallback: URL? = nil) -> URL {
         defaults.string(forKey: destinationKey).map { URL(filePath: ($0 as NSString).expandingTildeInPath) }
-            ?? URL.downloadsDirectory.appending(path: "Orbit")
+            ?? fallback ?? URL.downloadsDirectory.appending(path: "Orbit")
     }
 }

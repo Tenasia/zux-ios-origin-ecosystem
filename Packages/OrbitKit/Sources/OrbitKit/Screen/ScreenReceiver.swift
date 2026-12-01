@@ -1,4 +1,5 @@
 import Foundation
+import CoreVideo
 import Network
 import Observation
 import os
@@ -7,6 +8,7 @@ public struct ScreenStats: Sendable, Equatable {
     public var received = 0, decoded = 0, dropped = 0, keyframeRequests = 0, errors = 0
     /// Network queue to decoded buffer for the latest frame, ms.
     public var lastDecodeMs = 0.0
+    public var decodedWidth = 0, decodedHeight = 0
 }
 
 /// One incoming screen stream. Set `onFrame` and `onEnd` from `ScreenReceiver.onStart`, before any frame arrives.
@@ -14,6 +16,8 @@ public struct ScreenStats: Sendable, Equatable {
 public final class ScreenSession: @unchecked Sendable { // mutable state behind `lock`
     public let sid: String, peerID: String, peerName: String
     public let width: Int, height: Int, fps: Int
+    public let codec: ScreenCodec
+    let connectionOwner: ObjectIdentifier
     /// Frames waiting for the decoder; more than this and the oldest delta frames are dropped.
     static let queueLimit = 8
 
@@ -31,7 +35,8 @@ public final class ScreenSession: @unchecked Sendable { // mutable state behind 
     let send: @Sendable (Message) -> Void
     weak var owner: ScreenReceiver?
 
-    init(sid: String, peerID: String, peerName: String, w: Int, h: Int, fps: Int, advertiser: Advertiser, send: @escaping @Sendable (Message) -> Void) {
+    init(sid: String, peerID: String, peerName: String, w: Int, h: Int, fps: Int, codec: ScreenCodec, connectionOwner: ObjectIdentifier, advertiser: Advertiser, send: @escaping @Sendable (Message) -> Void) {
+        self.codec = codec; self.connectionOwner = connectionOwner
         self.sid = sid; self.peerID = peerID; self.peerName = peerName; width = w; height = h; self.fps = fps; self.advertiser = advertiser; self.send = send
     }
 
@@ -59,15 +64,17 @@ public final class ScreenSession: @unchecked Sendable { // mutable state behind 
             s.stats.received += 1
             s.queue.append((f, .now))
             guard s.queue.count > Self.queueLimit else { return false }
-            let drop = s.queue.count
-            if let k = s.queue.lastIndex(where: { $0.frame.type == .keyframe }) {
-                s.queue = s.queue.enumerated().filter { $0.offset >= k || $0.element.frame.type == .config }.map(\.element)
+            let count = s.queue.count
+            if let key = s.queue.lastIndex(where: { $0.frame.type == .keyframe }),
+               count - key < Self.queueLimit {
+                let config = s.queue[..<key].last(where: { $0.frame.type == .config })
+                s.queue = (config.map { [$0] } ?? []) + Array(s.queue[key...])
             } else {
-                s.queue = s.queue.filter { $0.frame.type == .config }
+                s.queue.removeAll()
             }
-            s.queueDropped += drop - s.queue.count
+            s.queueDropped += count - s.queue.count
             s.stats.dropped = s.queueDropped
-            return !s.queue.contains { $0.frame.type == .keyframe }
+            return s.queue.isEmpty
         }
     }
 
@@ -77,7 +84,7 @@ public final class ScreenSession: @unchecked Sendable { // mutable state behind 
 }
 
 /// Receiving side of device-to-Mac screen mirroring (PROTOCOL.md §3 and §6): turns a `screen_offer` from a paired device into a
-/// one-shot pinned TLS listener, decodes the H.264 frames it receives and hands decoded buffers to `onStart`'s owner.
+/// one-shot pinned TLS listener, decodes the video frames it receives and hands decoded buffers to `onStart`'s owner.
 @MainActor @Observable
 public final class ScreenReceiver {
     /// Device ids with a live stream.
@@ -88,63 +95,72 @@ public final class ScreenReceiver {
     @ObservationIgnored private let store: PairedStore
     @ObservationIgnored private var sessions: [String: ScreenSession] = [:]
     /// Offers whose listener is still starting, by device, with the control connection that made them.
-    @ObservationIgnored private var pending: [String: ObjectIdentifier] = [:]
+    private struct Offer: Equatable { let id = UUID(); let sid: String; let owner: ObjectIdentifier }
+    @ObservationIgnored private var pending: [String: Offer] = [:]
     @ObservationIgnored private let log = Logger(subsystem: "com.tenasia.orbit", category: "screen")
 
     public init(identity: Identity, store: PairedStore) { self.identity = identity; self.store = store }
 
     /// Handles `screen_offer` and `screen_stop` from an authenticated paired device. `owner` identifies the control connection.
     public func handle(_ message: Message, peerID: String, owner: AnyObject, send: @escaping @Sendable (Message) -> Void) {
+        let ownerID = ObjectIdentifier(owner)
         switch message {
         case let .screenOffer(sid, codec, w, h, fps):
-            Task { await offer(sid: sid, codec: codec, w: w, h: h, fps: fps, peerID: peerID, owner: ObjectIdentifier(owner), send: send) }
-        case let .screenStop(sid): end(peerID: peerID, sid: sid, reason: "stopped by device", notify: false)
+            guard let peer = store.device(id: peerID), let pinned = Data(hex: peer.fingerprint) else {
+                return send(.screenStop(sid: sid))
+            }
+            if let why = ScreenFraming.validate(codec: codec, w: w, h: h, fps: fps) {
+                send(.error(code: "bad_screen_offer", msg: why))
+                return send(.screenStop(sid: sid))
+            }
+            guard peer.receiveScreen, let codec = ScreenCodec(rawValue: codec) else { return send(.screenStop(sid: sid)) }
+            if let old = sessions[peerID] { end(peerID: peerID, sid: old.sid, reason: "replaced by a new offer", notify: true) }
+            let offer = Offer(sid: sid, owner: ownerID)
+            pending[peerID] = offer
+            Task { await accept(offer, peer: peer, pinned: pinned, codec: codec, w: w, h: h, fps: fps, send: send) }
+        case let .screenStop(sid):
+            if let offer = pending[peerID], offer.sid == sid, offer.owner == ownerID { pending[peerID] = nil }
+            if sessions[peerID]?.connectionOwner == ownerID { end(peerID: peerID, sid: sid, reason: "stopped by device", notify: false) }
         default: break
         }
     }
 
-    private func offer(sid: String, codec: String, w: Int, h: Int, fps: Int, peerID: String, owner: ObjectIdentifier,
-                       send: @escaping @Sendable (Message) -> Void) async {
-        guard let peer = store.device(id: peerID), let pinned = Data(hex: peer.fingerprint) else { return send(.screenStop(sid: sid)) }
-        if let why = ScreenFraming.validate(codec: codec, w: w, h: h, fps: fps) {
-            log.notice("refused screen offer from \(peer.name, privacy: .public): \(why, privacy: .public)")
-            send(.error(code: "bad_screen_offer", msg: why))
-            return send(.screenStop(sid: sid))
-        }
-        guard peer.receiveScreen else {
-            log.notice("screen from \(peer.name, privacy: .public) refused: accept screen is off")
-            return send(.screenStop(sid: sid))
-        }
-        if let old = sessions[peerID] { end(peerID: peerID, sid: old.sid, reason: "replaced by a new offer", notify: true) }
-        pending[peerID] = owner
+    private func accept(_ offer: Offer, peer: PairedDevice, pinned: Data, codec: ScreenCodec, w: Int, h: Int, fps: Int,
+                        send: @escaping @Sendable (Message) -> Void) async {
+        let peerID = peer.id, sid = offer.sid
+        guard pending[peerID] == offer else { return }
         let advertiser: Advertiser, port: UInt16
         do {
             advertiser = try Advertiser(parameters: TLS.parameters(identity: identity) { $0 == pinned }, info: nil)
             port = try await advertiser.start()
         } catch {
+            guard pending[peerID] == offer else { return }
             pending[peerID] = nil
             log.error("screen listener failed: \(error, privacy: .public)")
             return send(.screenStop(sid: sid))
         }
-        guard pending[peerID] == owner else { return advertiser.stop() } // the control connection went away meanwhile
+        guard pending[peerID] == offer else { return advertiser.stop() } // the control connection went away meanwhile
         pending[peerID] = nil
-        let session = ScreenSession(sid: sid, peerID: peerID, peerName: peer.name, w: w, h: h, fps: fps, advertiser: advertiser, send: send)
+        let session = ScreenSession(sid: sid, peerID: peerID, peerName: peer.name, w: w, h: h, fps: fps, codec: codec, connectionOwner: offer.owner, advertiser: advertiser, send: send)
         session.owner = self
         sessions[peerID] = session
         active.insert(peerID)
-        log.notice("screen stream \(sid.prefix(8), privacy: .public) from \(peer.name, privacy: .public): h264 \(w)x\(h) @\(fps), port \(port, privacy: .public)")
+        log.notice("screen stream \(sid.prefix(8), privacy: .public) from \(peer.name, privacy: .public): \(codec.rawValue) \(w)x\(h) @\(fps), port \(port, privacy: .public)")
         onStart?(session)
         send(.screenAccept(sid: sid, port: Int(port)))
         Task {
-            let reason = await Self.run(session, pinned: pinned, send: send)
-            end(peerID: peerID, sid: sid, reason: reason, notify: true)
+            let reason = await Self.run(session, send: send)
+            if sessions[peerID] === session { end(peerID: peerID, sid: sid, reason: reason, notify: true) }
         }
     }
 
     /// Control connection `owner` closed: its stream and any offer in flight end with it.
     public func connectionClosed(peerID: String, owner: AnyObject) {
-        if pending[peerID] == ObjectIdentifier(owner) { pending[peerID] = nil }
-        if let s = sessions[peerID] { end(peerID: peerID, sid: s.sid, reason: "control connection closed", notify: false) }
+        let ownerID = ObjectIdentifier(owner)
+        if pending[peerID]?.owner == ownerID { pending[peerID] = nil }
+        if let s = sessions[peerID], s.connectionOwner == ownerID {
+            end(peerID: peerID, sid: s.sid, reason: "control connection closed", notify: false)
+        }
     }
 
     public func teardown(peerID: String, reason: String) {
@@ -166,7 +182,7 @@ public final class ScreenReceiver {
     }
 
     /// Accepts the one pinned connection, then reads, queues and decodes frames until the stream ends. Returns why it ended.
-    @concurrent private static func run(_ s: ScreenSession, pinned: Data, send: @escaping @Sendable (Message) -> Void) async -> String {
+    @concurrent private static func run(_ s: ScreenSession, send: @escaping @Sendable (Message) -> Void) async -> String {
         let accepted = await withTimeout(15) { [advertiser = s.advertiser] () -> NWConnection? in
             for await c in advertiser.connections { return c }
             return nil
@@ -179,8 +195,15 @@ public final class ScreenReceiver {
         do { try await stream.start() } catch { return "stream did not start: \(error)" }
 
         let sid = s.sid
-        let decoder = ScreenDecoder(onFrame: { f in
-            let sink = s.lock.withLock { st -> (@Sendable (DecodedFrame) -> Void)? in st.stats.decoded += 1; st.stats.lastDecodeMs = f.decodeMs; return st.onFrame }
+        let decoder = ScreenDecoder(codec: s.codec, onFrame: { f in
+            let sink = s.lock.withLock { st -> (@Sendable (DecodedFrame) -> Void)? in
+                guard !st.ended else { return nil }
+                st.stats.decoded += 1
+                st.stats.lastDecodeMs = f.decodeMs
+                st.stats.decodedWidth = CVPixelBufferGetWidth(f.pixelBuffer)
+                st.stats.decodedHeight = CVPixelBufferGetHeight(f.pixelBuffer)
+                return st.onFrame
+            }
             sink?(f)
         }, onNeedKeyframe: { why in
             s.lock.withLock { $0.stats.keyframeRequests += 1 }

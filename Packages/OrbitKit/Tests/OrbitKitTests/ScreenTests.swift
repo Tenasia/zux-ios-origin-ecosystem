@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import CoreVideo
 import Synchronization
+import Network
 @testable import OrbitKit
 
 @Suite struct ScreenFrameTests {
@@ -45,14 +46,18 @@ import Synchronization
         #expect(ScreenFraming.validate(codec: "h264", w: 1280, h: 0, fps: 30) != nil)
         #expect(ScreenFraming.validate(codec: "h264", w: 1280, h: 800, fps: 121) != nil)
         #expect(ScreenFraming.validate(codec: "h264", w: 1280, h: 800, fps: 0) != nil)
-        #expect(ScreenFraming.validate(codec: "hevc", w: 1280, h: 800, fps: 30) != nil)
+        #expect(ScreenFraming.validate(codec: "hevc", w: 1280, h: 800, fps: 30) == nil)
     }
 
     @Test func annexBConversions() {
         let sps = Data([0x67, 1, 2]), pps = Data([0x68, 3]), idr = Data([0x65, 9, 9, 9])
         let stream = Data([0, 0, 0, 1]) + sps + Data([0, 0, 1]) + pps + Data([0, 0, 0, 1]) + idr
         #expect(AnnexB.nalUnits(stream) == [sps, pps, idr])
-        #expect(AnnexB.annexB(fromAVCC: AnnexB.avcc([sps, pps, idr])) == Data([0, 0, 0, 1]) + sps + Data([0, 0, 0, 1]) + pps + Data([0, 0, 0, 1]) + idr)
+        let canonical = [sps, pps, idr].reduce(into: Data()) { result, nal in
+            result.append(contentsOf: [0, 0, 0, 1])
+            result.append(nal)
+        }
+        #expect(AnnexB.annexB(fromAVCC: AnnexB.avcc([sps, pps, idr])) == canonical)
     }
 }
 
@@ -163,7 +168,7 @@ import Synchronization
         r.offer(peerID: "stranger")
         r.offer(w: 5000)
         r.offer(fps: 240)
-        r.offer(codec: "hevc")
+        r.offer(codec: "vp9")
         #expect(await ScreenCodecTests.waitFor { r.outbox.stops == 4 })
         #expect(r.outbox.accept == nil && r.outbox.errors == ["bad_screen_offer", "bad_screen_offer", "bad_screen_offer"])
         try r.store.setReceiveScreen(id: "dev", false)
@@ -182,6 +187,23 @@ import Synchronization
         #expect(r.receiver.active == ["dev"])
         r.receiver.handle(.screenStop(sid: "live"), peerID: "dev", owner: r.owner) { _ in }
         #expect(r.receiver.active.isEmpty)
+    }
+
+    @Test func replacementOfferSurvivesClosureOfTheOlderControlConnection() async throws {
+        let r = try Self.rig()
+        let owner = NSObject()
+        let latest = Mutex<ScreenSession?>(nil)
+        r.receiver.onStart = { stream in latest.withLock { $0 = stream } }
+        r.offer(sid: "initial")
+        #expect(await ScreenCodecTests.waitFor { latest.withLock { $0?.sid == "initial" } })
+        r.receiver.handle(.screenOffer(sid: "rotated", codec: "h264", w: 480, h: 640, fps: 30),
+                          peerID: "dev", owner: owner) { _ in }
+        r.receiver.connectionClosed(peerID: "dev", owner: r.owner)
+        #expect(await ScreenCodecTests.waitFor { latest.withLock { $0?.sid == "rotated" } })
+        let rotated = try #require(latest.withLock { $0 })
+        #expect(rotated.width == 480 && rotated.height == 640)
+        #expect(r.receiver.active == ["dev"])
+        rotated.stop()
     }
 
     /// The whole pipeline: pinned TLS stream, framing, decode, stamps, a corrupted frame, `keyframe_req`, recovery, stop.
@@ -215,5 +237,67 @@ import Synchronization
         func ended(_ r: String) { lock.withLock { _reason = r } }
         var stamps: [UInt32] { lock.withLock { _stamps } }
         var reason: String? { lock.withLock { _reason } }
+    }
+}
+
+@MainActor @Suite(.serialized) struct OutgoingScreenTests {
+    final class Source: ScreenSource {
+        var consume: (@Sendable (CVPixelBuffer, UInt64) -> Void)?
+        var stopped = false
+        func start(frame: @escaping @Sendable (CVPixelBuffer, UInt64) -> Void,
+                   ended: @escaping @Sendable (String) -> Void) async throws { consume = frame }
+        func stop() { consume = nil; stopped = true }
+    }
+
+    @Test(arguments: ScreenCodec.allCases)
+    func sendsScreenOverPinnedTLSAndStopsWhenTheReceiverCloses(codec: ScreenCodec) async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mac = try FileIdentityStore(directory: dir.appending(path: "mac")).loadOrCreate()
+        let tablet = try FileIdentityStore(directory: dir.appending(path: "tablet")).loadOrCreate()
+        let macStore = PairedStore(url: dir.appending(path: "mac/paired.json"))
+        let tabletStore = PairedStore(url: dir.appending(path: "tablet/paired.json"))
+        try macStore.upsert(PairedDevice(id: "tablet", name: "Tablet", kind: .tablet, fingerprint: tablet.fingerprintHex))
+        try tabletStore.upsert(PairedDevice(id: "mac", name: "Mac", kind: .mac, fingerprint: mac.fingerprintHex))
+        let hub = DeviceHub(identity: mac, deviceID: "mac", deviceName: "Orbit test", store: macStore)
+        await hub.start()
+        let port = try #require(hub.port)
+        let connection = PeerConnection(
+            connection: NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!,
+                                     using: TLS.parameters(identity: tablet) { $0 == mac.fingerprint }),
+            hello: .hello(id: "tablet", name: "Tablet", kind: .tablet, v: OrbitKit.protocolVersion, caps: ["screen_rx"])
+        )
+        let receiver = ScreenReceiver(identity: tablet, store: tabletStore)
+        let frames = ScreenCodecTests.Collector()
+        let session = Mutex<ScreenSession?>(nil)
+        receiver.onStart = { stream in
+            session.withLock { $0 = stream }
+            stream.onFrame = { frames.add($0) }
+        }
+        connection.start()
+        let routing = Task {
+            for await event in connection.events {
+                if case .message(let message) = event { receiver.handle(message, peerID: "mac", owner: connection, send: connection.send) }
+            }
+        }
+        defer { connection.cancel(); routing.cancel(); hub.screenSender.stop() }
+        for _ in 0..<100 where !hub.supportsScreenRx("tablet") { try await Task.sleep(for: .milliseconds(20)) }
+        try #require(hub.supportsScreenRx("tablet"))
+        let size = 640, source = Source()
+        hub.shareScreen(id: "tablet", source: source, width: size, height: 480, fps: 30, codec: codec)
+        for _ in 0..<100 where source.consume == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let consume = try #require(source.consume, Comment(rawValue: hub.screenSender.lastError ?? "no capture"))
+        let synth = SyntheticScreen(width: size, height: 480)
+        for n in 0..<12 {
+            consume(try #require(synth.makeFrame(number: UInt32(n), sendMs: FrameStamp.nowMs())), UInt64(n * 33_333))
+            try await Task.sleep(for: .milliseconds(33))
+        }
+        #expect(await ScreenCodecTests.waitFor { frames.stamps.last == 11 })
+        let stream = try #require(session.withLock { $0 })
+        #expect(stream.codec == codec)
+        stream.stop()
+        for _ in 0..<100 where !source.stopped { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(source.stopped)
+        #expect(hub.screenSender.sharing == nil)
     }
 }

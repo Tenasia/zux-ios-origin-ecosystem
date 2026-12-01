@@ -11,12 +11,13 @@ public struct DecodedFrame: @unchecked Sendable { // CVPixelBuffer is immutable 
     public let decodeMs: Double
 }
 
-/// H.264 `ScreenFrame`s to BGRA pixel buffers with a hardware `VTDecompressionSession`.
+/// H.264 or HEVC `ScreenFrame`s to BGRA pixel buffers with a hardware `VTDecompressionSession`.
 /// After any error, and until a keyframe decodes, frames are dropped and `onNeedKeyframe` fires once (again after 1 s if still waiting),
 /// so the caller can send `keyframe_req`. Output of frames submitted before the error is discarded.
 public final class ScreenDecoder: @unchecked Sendable { // all state behind `lock`; VT callbacks come from its own threads
     private struct State: @unchecked Sendable {
-        var sps: Data?, pps: Data?
+        var parameterSets: [UInt8: Data] = [:]
+        var invalidated = false
         var format: CMVideoFormatDescription?
         var session: VTDecompressionSession?
         var awaitingKey = true
@@ -25,11 +26,13 @@ public final class ScreenDecoder: @unchecked Sendable { // all state behind `loc
         var dropped = 0, errors = 0
     }
     private let lock = OSAllocatedUnfairLock(initialState: State())
+    private let codec: ScreenCodec
     private let onFrame: @Sendable (DecodedFrame) -> Void
     private let onNeedKeyframe: @Sendable (String) -> Void
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "screen")
 
-    public init(onFrame: @escaping @Sendable (DecodedFrame) -> Void, onNeedKeyframe: @escaping @Sendable (String) -> Void) {
+    public init(codec: ScreenCodec = .h264, onFrame: @escaping @Sendable (DecodedFrame) -> Void, onNeedKeyframe: @escaping @Sendable (String) -> Void) {
+        self.codec = codec
         self.onFrame = onFrame; self.onNeedKeyframe = onNeedKeyframe
     }
 
@@ -54,19 +57,26 @@ public final class ScreenDecoder: @unchecked Sendable { // all state behind `loc
     private struct Box: @unchecked Sendable { let session: VTDecompressionSession? }
 
     public func invalidate() {
-        let old = lock.withLock { s -> Box in defer { s.session = nil; s.format = nil }; return Box(session: s.session) }
+        let old = lock.withLock { s -> Box in defer { s.session = nil; s.format = nil; s.invalidated = true; s.generation += 1 }; return Box(session: s.session) }
         if let old = old.session { VTDecompressionSessionInvalidate(old) }
     }
 
     public func decode(_ frame: ScreenFrame, queuedAt: ContinuousClock.Instant = .now) {
-        var nals = AnnexB.nalUnits(frame.payload)
-        // Parameter sets may arrive as a `config` frame or inline in a keyframe; both update the format.
-        for n in nals where n.first.map({ $0 & 0x1F }) == 7 || n.first.map({ $0 & 0x1F }) == 8 { setParameterSet(n) }
-        nals.removeAll { [7, 8, 9].contains($0.first.map { $0 & 0x1F } ?? 0) } // SPS, PPS, access unit delimiter
+        let required: [UInt8] = codec == .h264 ? [7, 8] : [32, 33, 34]
+        let delimiter: UInt8 = codec == .h264 ? 9 : 35
+        var sets: [UInt8: Data] = [:]
+        let nals = AnnexB.nalUnits(frame.payload).filter { nal in
+            guard let byte = nal.first else { return false }
+            let type = codec == .h264 ? byte & 0x1F : (byte >> 1) & 0x3F
+            if required.contains(type) { sets[type] = nal; return false }
+            return type != delimiter
+        }
+        if !sets.isEmpty { updateParameterSets(sets, required: required) }
         guard frame.type != .config, !nals.isEmpty else { return }
 
         enum Action: @unchecked Sendable { case drop(String?), decode(VTDecompressionSession, CMVideoFormatDescription, Int) }
         let action = lock.withLock { s -> Action in
+            guard !s.invalidated else { return .drop(nil) }
             if frame.type == .keyframe {
                 guard let format = s.format else { s.dropped += 1; s.awaitingKey = true; return .drop(request(&s) ? "keyframe without parameter sets" : nil) }
                 if s.session == nil { // new or changed parameter sets
@@ -93,7 +103,7 @@ public final class ScreenDecoder: @unchecked Sendable { // all state behind `loc
 
         let avcc = AnnexB.avcc(nals)
         var block: CMBlockBuffer?
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTime(value: Int64(frame.ptsUs), timescale: 1_000_000), decodeTimeStamp: .invalid)
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTime(value: Int64(clamping: frame.ptsUs), timescale: 1_000_000), decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
         let ok = avcc.withUnsafeBytes { raw -> Bool in
             guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: raw.count, blockAllocator: nil, customBlockSource: nil,
@@ -117,22 +127,39 @@ public final class ScreenDecoder: @unchecked Sendable { // all state behind `loc
 
     private func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15 }
 
-    private func setParameterSet(_ nal: Data) {
+    private func updateParameterSets(_ updates: [UInt8: Data], required: [UInt8]) {
         lock.withLock { s in
-            let isSPS = nal[nal.startIndex] & 0x1F == 7
-            if isSPS { guard s.sps != nal else { return }; s.sps = nal } else { guard s.pps != nal else { return }; s.pps = nal }
-            guard let sps = s.sps, let pps = s.pps else { return }
+            guard !s.invalidated, updates.contains(where: { s.parameterSets[$0.key] != $0.value }) else { return }
+            s.parameterSets.merge(updates) { _, new in new }
+            let sets = required.compactMap { s.parameterSets[$0] }
+            guard sets.count == required.count else { return }
             var fd: CMVideoFormatDescription?
-            let st = sps.withUnsafeBytes { a in pps.withUnsafeBytes { b in
-                var ptrs = [a.baseAddress!.assumingMemoryBound(to: UInt8.self), b.baseAddress!.assumingMemoryBound(to: UInt8.self)]
-                var sizes = [sps.count, pps.count]
-                return CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: 2, parameterSetPointers: &ptrs,
-                                                                         parameterSetSizes: &sizes, nalUnitHeaderLength: 4, formatDescriptionOut: &fd)
-            } }
-            guard st == noErr, let fd else { s.format = nil; return }
+            let lengths = sets.map(\.count)
+            let bytes = Data(sets.joined())
+            let status = bytes.withUnsafeBytes { raw in
+                let base = raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                var offset = 0
+                let pointers = lengths.map { size in
+                    defer { offset += size }
+                    return base.advanced(by: offset)
+                }
+                switch codec {
+                case .h264:
+                    return CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: sets.count,
+                        parameterSetPointers: pointers, parameterSetSizes: lengths, nalUnitHeaderLength: 4, formatDescriptionOut: &fd)
+                case .hevc:
+                    return CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: nil, parameterSetCount: sets.count,
+                        parameterSetPointers: pointers, parameterSetSizes: lengths, nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &fd)
+                }
+            }
+            s.awaitingKey = true
+            s.generation += 1
             let old = Box(session: s.session)
-            s.format = fd; s.session = nil // rebuilt on the next keyframe
-            if let old = old.session { DispatchQueue.global().async { VTDecompressionSessionInvalidate(old) } }
+            s.format = status == noErr ? fd : nil
+            s.session = nil
+            if old.session != nil {
+                DispatchQueue.global().async { if let session = old.session { VTDecompressionSessionInvalidate(session) } }
+            }
         }
     }
 

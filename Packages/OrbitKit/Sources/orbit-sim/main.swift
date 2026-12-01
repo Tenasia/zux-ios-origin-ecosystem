@@ -5,12 +5,15 @@
 //        | pair also takes --mac-id ID
 //        | stream <file>|--tone HZ [--loss PCT] [--jitter MS] [--seconds N] [--send-log PATH]
 //        | screen [--fps 30|60] [--size WxH] [--seconds N] [--codec h264] [--corrupt-at N]   (synthetic video, no real screen)
+//        | screen-view [--seconds N] [--headless]   (receives the Mac’s screen)
 //        | listen [--record PATH] [--mute]   (receives the Mac's audio; advertises audio_rx)
 import AVFoundation
+import AppKit
 import CryptoKit
 import Foundation
 import Network
 import OrbitKit
+import os
 
 setvbuf(stdout, nil, _IONBF, 0)
 func log(_ s: String) { print("[\(Date().formatted(.iso8601.time(includingFractionalSeconds: true)))] \(s)") }
@@ -22,7 +25,7 @@ func option(_ flag: String) -> String? {
     return args[i + 1]
 }
 let name = option("--name") ?? "sim"
-let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url", "--mac-id", "--loss", "--jitter", "--tone", "--send-log", "--record", "--fps", "--size", "--codec", "--corrupt-at"]
+let valueFlags: Set<String> = ["--name", "--code", "--seconds", "--dir", "--policy", "--as-name", "--text", "--url", "--mac-id", "--loss", "--jitter", "--tone", "--send-log", "--record", "--fps", "--size", "--codec", "--corrupt-at", "--data-dir"]
 /// Non-flag arguments (the command first, then its operands), skipping the values of flags that take one.
 let operands: [String] = {
     var out: [String] = [], skip = false
@@ -30,16 +33,31 @@ let operands: [String] = {
     return out
 }()
 guard let command = operands.first else {
-    die("usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect | send <files…> | receive --dir <dir> | drop <files…>|--text|--url | stream <file>|--tone HZ")
+    die("usage: orbit-sim [--name NAME] discover | pair --code 123456 | connect | send <files…> | receive --dir <dir> | drop <files…>|--text|--url | stream <file>|--tone HZ | screen-view")
 }
 let fileArguments = operands.dropFirst().map { URL(filePath: $0) }
 
-let simDirectory = URL.homeDirectory.appending(path: ".orbit-sim/\(name)")
+let simDirectory = option("--data-dir").map { URL(filePath: $0) }
+    ?? URL.homeDirectory.appending(path: ".orbit-sim/\(name)")
 let identity: Identity
 do { identity = try FileIdentityStore(directory: simDirectory).loadOrCreate() } catch { die("identity: \(error)") }
-let deviceID = loadOrCreateDeviceID(key: "orbit.sim.\(name).id")
+let deviceID: String
+if option("--data-dir") != nil {
+    let idFile = simDirectory.appending(path: "device-id")
+    deviceID = (try? String(contentsOf: idFile, encoding: .utf8)) ?? UUID().uuidString.lowercased()
+    do { try deviceID.write(to: idFile, atomically: true, encoding: .utf8) } catch { die("device id: \(error)") }
+} else {
+    deviceID = loadOrCreateDeviceID(key: "orbit.sim.\(name).id")
+}
 let store = PairedStore(url: simDirectory.appending(path: "paired.json"))
-let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: .phone, v: OrbitKit.protocolVersion, caps: command == "listen" ? ["audio_rx", "file"] : command == "screen" ? ["screen_tx", "file"] : ["audio_tx", "file"])
+let caps: [String] = switch command {
+case "listen": ["audio_rx", "file"]
+case "screen": ["screen_tx", "file"]
+case "screen-view": ["screen_rx", "file"]
+default: ["audio_tx", "file"]
+}
+let kind: DeviceKind = args.contains("--tablet") ? .tablet : .phone
+let hello = Message.hello(id: deviceID, name: "Sim \(name)", kind: kind, v: OrbitKit.protocolVersion, caps: caps)
 
 /// Test delegate for the receiving side: answers every offer with `policy` and logs what happens.
 @MainActor final class SimDelegate: TransferDelegate {
@@ -147,6 +165,12 @@ func open(_ peer: DiscoveredPeer, accept: @escaping @Sendable (Data) -> Bool) ->
     let conn = PeerConnection(connection: nw, hello: hello)
     conn.start()
     return conn
+}
+
+@MainActor final class ScreenViewDelegate: NSObject, NSWindowDelegate {
+    var window: NSWindow?
+    var session: ScreenSession?
+    func windowWillClose(_ notification: Notification) { session?.stop() }
 }
 
 switch command {
@@ -321,6 +345,52 @@ case "stream":
     log("DONE: \(sent) packets sent, \(dropped) dropped on purpose, over \(String(format: "%.2f", Double(n) * 0.01)) s of audio")
     exit(0)
 
+case "screen-view":
+    let (conn, host) = await goOnline()
+    let screen = ScreenReceiver(identity: identity, store: store)
+    let headless = args.contains("--headless")
+    let deadline = option("--seconds").flatMap(Double.init).map { ContinuousClock.now + .seconds($0) }
+    let stats = OSAllocatedUnfairLock(initialState: 0)
+    let (ended, endSignal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let windowDelegate = ScreenViewDelegate()
+    if !headless { NSApplication.shared.setActivationPolicy(.regular) }
+    screen.onStart = { session in
+        log("VIEWING: \(session.codec.rawValue) \(session.width)x\(session.height) @\(session.fps)")
+        let view: ScreenPreviewView? = headless ? nil : ScreenPreviewView(frame: .zero)
+        if let view {
+            let scale = min(1, 1000.0 / Double(session.width), 700.0 / Double(session.height))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: Double(session.width) * scale, height: Double(session.height) * scale),
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentAspectRatio = NSSize(width: session.width, height: session.height)
+            window.title = "Orbit · \(host.name)"
+            window.contentView = view
+            window.delegate = windowDelegate
+            windowDelegate.window = window
+            windowDelegate.session = session
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            NSApplication.shared.activate()
+        }
+        session.onFrame = { frame in
+            stats.withLock { $0 += 1 }
+            view?.present(frame.pixelBuffer)
+        }
+        session.onEnd = { reason in log("Screen ended: \(reason)"); endSignal.finish() }
+    }
+    Task {
+        for await message in screenMessages { screen.handle(message, peerID: host.id, owner: conn, send: conn.send) }
+    }
+    if let deadline {
+        Task { try? await Task.sleep(until: deadline, clock: .continuous); endSignal.finish() }
+    }
+    log("Waiting for a screen share from \(host.name)")
+    for await _ in ended {}
+    screen.teardown(peerID: host.id, reason: "viewer closed")
+    let total = stats.withLock { $0 }
+    log("DONE: \(total) frames decoded")
+    exit(total > 0 ? 0 : 1)
+
 case "screen":
     // Synthetic video (a scrolling gradient, a bouncing box and a frame stamp), H.264 encoded in real time; never the real screen.
     let fps = Int(option("--fps") ?? "30") ?? 30
@@ -329,12 +399,13 @@ case "screen":
     let (width, height) = (dims[0], dims[1])
     let limit = option("--seconds").flatMap(Double.init) ?? 10
     let corruptAt = option("--corrupt-at").flatMap(Int.init)
-    guard (option("--codec") ?? "h264") == "h264" else { die("only --codec h264 is implemented") }
+    guard let codec = ScreenCodec(rawValue: option("--codec") ?? "h264"),
+          ScreenFraming.validate(codec: codec.rawValue, w: width, h: height, fps: fps) == nil else { die("invalid screen format") }
     let (conn, host) = await goOnline()
     guard let macHost = conn.remoteHost else { die("unknown Mac address") }
     let sid = UUID().uuidString.lowercased()
-    conn.send(.screenOffer(sid: sid, codec: "h264", w: width, h: height, fps: fps))
-    log("offered \(width)x\(height) @\(fps) h264 to \(host.name); waiting for the answer")
+    conn.send(.screenOffer(sid: sid, codec: codec.rawValue, w: width, h: height, fps: fps))
+    log("offered \(width)x\(height) @\(fps) \(codec.rawValue) to \(host.name); waiting for the answer")
     var port = 0
     for await m in screenMessages {
         if case .screenAccept(let s, let p) = m, s == sid { port = p; break }
@@ -346,7 +417,7 @@ case "screen":
     do { writer = try ScreenStreamWriter(host: macHost, port: UInt16(port), identity: identity, pinnedHex: host.fingerprint); try await writer.start() } catch { die("cannot connect to the Mac's screen listener: \(error)") }
     let (frames, framesCont) = AsyncStream<ScreenFrame>.makeStream()
     let encoder: ScreenEncoder
-    do { encoder = try ScreenEncoder(width: width, height: height, fps: fps) { framesCont.yield($0) } } catch { die("encoder: \(error)") }
+    do { encoder = try ScreenEncoder(width: width, height: height, fps: fps, codec: codec) { framesCont.yield($0) } } catch { die("encoder: \(error)") }
     Task { // the Mac's requests and its stop
         for await m in screenMessages {
             switch m {

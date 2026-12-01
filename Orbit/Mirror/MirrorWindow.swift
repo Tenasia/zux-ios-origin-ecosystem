@@ -3,42 +3,17 @@ import AppKit
 import OrbitKit
 import os
 
-/// Layer-hosting view for decoded frames. `present` may be called from any thread.
-final class MirrorView: NSView, @unchecked Sendable {
-    let video = AVSampleBufferDisplayLayer()
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        video.videoGravity = .resizeAspect
-        video.backgroundColor = NSColor.black.cgColor
-        layer = video
-        wantsLayer = true
-    }
-    required init?(coder: NSCoder) { nil }
-
-    func present(_ pixelBuffer: CVPixelBuffer) {
-        var format: CMVideoFormatDescription?
-        guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixelBuffer, formatDescriptionOut: &format) == noErr, let format else { return }
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
-        var sample: CMSampleBuffer?
-        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixelBuffer, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sample,
-              let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] else { return }
-        attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true // no timebase: show each frame as soon as it is decoded
-        let renderer = video.sampleBufferRenderer
-        if renderer.status == .failed { renderer.flush() }
-        renderer.enqueue(sample)
-    }
-}
-
 /// Window showing one device's mirrored screen: aspect-locked to the stream, with an always-on-top toggle and a stats overlay.
 @MainActor final class MirrorWindowController: NSObject, NSWindowDelegate {
     let window: NSWindow
     private let session: ScreenSession
-    private let view = MirrorView(frame: .zero)
+    private let view = ScreenPreviewView(frame: .zero)
     private let overlay = NSTextField(labelWithString: "")
     private let banner = NSTextField(labelWithString: "")
     private var timer: Timer?
     private var lastDecoded = 0, lastTick = Date()
     private var ended = false
+    private var windowClosed = false
     private let onClosed: @MainActor () -> Void
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "mirror")
 
@@ -100,7 +75,18 @@ final class MirrorView: NSView, @unchecked Sendable {
         let s = session.stats, now = Date(), dt = now.timeIntervalSince(lastTick)
         let fps = Double(s.decoded - lastDecoded) / max(dt, 0.001)
         lastDecoded = s.decoded; lastTick = now
-        overlay.stringValue = String(format: " %.1f fps  decode %.1f ms  %dx%d \n dropped %d  errors %d  key req %d ", fps, s.lastDecodeMs, session.width, session.height, s.dropped, s.errors, s.keyframeRequests)
+        let width = s.decodedWidth > 0 ? s.decodedWidth : session.width
+        let height = s.decodedHeight > 0 ? s.decodedHeight : session.height
+        let aspect = NSSize(width: width, height: height)
+        if aspect != window.contentAspectRatio {
+            let available = window.screen?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
+            let scale = min(window.contentView?.frame.width ?? 640, available.width * 0.8) / aspect.width
+            let fitted = min(scale, available.height * 0.75 / aspect.height)
+            window.contentAspectRatio = aspect
+            window.contentMinSize = NSSize(width: 160, height: 160 * aspect.height / aspect.width)
+            window.setContentSize(NSSize(width: aspect.width * fitted, height: aspect.height * fitted))
+        }
+        overlay.stringValue = String(format: " %.1f fps  decode %.1f ms  %dx%d \n dropped %d  errors %d  key req %d ", fps, s.lastDecodeMs, width, height, s.dropped, s.errors, s.keyframeRequests)
     }
 
     private func streamEnded(_ reason: String) {
@@ -109,10 +95,15 @@ final class MirrorView: NSView, @unchecked Sendable {
         timer?.invalidate(); timer = nil
         banner.stringValue = "  Disconnected  "
         banner.isHidden = false
-        Task { try? await Task.sleep(for: .seconds(2)); close() } // leave "Disconnected" visible for a moment, then clean up
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if let self, !self.windowClosed { self.close() }
+        } // leave "Disconnected" visible for a moment, then clean up
     }
 
     func windowWillClose(_ notification: Notification) {
+        guard !windowClosed else { return }
+        windowClosed = true
         timer?.invalidate(); timer = nil
         if !ended { ended = true; session.stop() } // the person closed it: tell the device
         session.onFrame = nil

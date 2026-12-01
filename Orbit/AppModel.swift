@@ -4,6 +4,7 @@ import Observation
 import os
 import OSLog
 import UserNotifications
+@preconcurrency import ScreenCaptureKit
 import notify
 import OrbitKit
 
@@ -36,37 +37,54 @@ final class AppModel: TransferDelegate {
     /// Files dropped on the general drop zone while several devices are online: waiting for the user to pick one.
     private(set) var pendingURLs: [URL] = []
     private(set) var notice: String?
+    private(set) var downloadFolder = URL.downloadsDirectory.appending(path: "Orbit")
+    @ObservationIgnored private var downloadFallback: URL?
+    private(set) var preparingScreenShare = false
+    private(set) var screenCodec: ScreenCodec = .hevc
+    private(set) var extendedDisplayEnabled = false
+    private(set) var extendedWidth = 3200
+    private(set) var extendedHeight = 2000
+    @ObservationIgnored private let screenPicker = ScreenSharePicker()
     private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
     @ObservationIgnored private var servicesProvider: ServicesProvider?
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored let mirrors = MirrorWindows()
     private static let onboardingKey = "orbit.onboardingShown"
     private static let audioModeKey = "orbit.audio.mode", tapStatusKey = "orbit.audio.tapStatus"
-    /// A debug run with `--data-dir` keeps this flag out of the installed app's preferences (same bundle id).
-    private let defaults: UserDefaults = {
+    /// Isolate the Debug instance's preferences from the installed build.
+    nonisolated private static var preferenceSuite: String? {
         #if DEBUG
-        if CommandLine.arguments.contains(where: { $0.hasPrefix("--data-dir=") }), let d = UserDefaults(suiteName: "com.tenasia.orbit.debug") { return d }
+        if CommandLine.arguments.contains(where: { $0.hasPrefix("--data-dir=") }) { return "com.tenasia.orbit.debug" }
         #endif
-        return .standard
-    }()
+        return nil
+    }
+    private let defaults = AppModel.preferenceSuite.flatMap(UserDefaults.init(suiteName:)) ?? .standard
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "app")
     private let dropLog = Logger(subsystem: "com.tenasia.orbit", category: "drop")
 
     init() {
+        var debugDestination: URL?
         do {
-            var directory = FileIdentityStore.appDirectory, store = PairedStore(), deviceID = loadOrCreateDeviceID()
+            var directory = FileIdentityStore.appDirectory, store = PairedStore(), deviceID: String
+            let preferenceSuite = Self.preferenceSuite
             #if DEBUG
             // `--data-dir=<dir>`: a private identity, device id and paired list, so a debug run never shares state (or a pinned
             // certificate) with an installed Orbit that is running at the same time.
             if let dir = Self.debugArgument("--data-dir=").map({ URL(filePath: $0) }) {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 directory = dir
+                debugDestination = dir.appending(path: "received")
                 store = PairedStore(url: dir.appending(path: "paired.json"))
                 let idFile = dir.appending(path: "device-id")
                 deviceID = (try? String(contentsOf: idFile, encoding: .utf8)) ?? UUID().uuidString.lowercased()
                 try deviceID.write(to: idFile, atomically: true, encoding: .utf8)
+            } else {
+                deviceID = loadOrCreateDeviceID()
             }
+            #else
+            deviceID = loadOrCreateDeviceID()
             #endif
+            let defaultDestination = debugDestination
             let identity = try FileIdentityStore(directory: directory).loadOrCreate()
             var tapTarget = SystemAudioTap.Target.allExceptSelf
             #if DEBUG
@@ -76,19 +94,33 @@ final class AppModel: TransferDelegate {
             let target = tapTarget
             let saved = TapMode(rawValue: defaults.string(forKey: Self.audioModeKey) ?? "") ?? .mirror
             hub = DeviceHub(identity: identity, deviceID: deviceID, deviceName: Host.current().localizedName ?? "Mac", store: store,
-                            capture: { SystemAudioTap(target: target) }, audioMode: saved)
+                            destination: {
+                                let preferences = preferenceSuite.flatMap(UserDefaults.init(suiteName:)) ?? .standard
+                                return TransferSettings.destination(defaults: preferences, fallback: defaultDestination)
+                            },
+                            mixer: AudioMixer(defaults: defaults), capture: { SystemAudioTap(target: target) }, audioMode: saved)
             startupError = nil
         } catch {
             hub = nil
             startupError = "Identity unavailable: \(error)"
         }
+        downloadFallback = debugDestination
+        downloadFolder = TransferSettings.destination(defaults: defaults, fallback: debugDestination)
+        screenCodec = ScreenCodec(rawValue: defaults.string(forKey: "orbit.screen.codec") ?? "") ?? .hevc
+        extendedDisplayEnabled = defaults.bool(forKey: "orbit.screen.extended")
+        extendedWidth = defaults.object(forKey: "orbit.screen.extendedWidth") as? Int ?? 3200
+        extendedHeight = defaults.object(forKey: "orbit.screen.extendedHeight") as? Int ?? 2000
         guard let hub else { return }
         hub.receiver.delegate = self
         hub.screen.onStart = { [mirrors] in mirrors.start($0) }
         hub.tx.restore(status: AudioSender.Status(rawValue: defaults.string(forKey: Self.tapStatusKey) ?? "") ?? .notAsked)
         hub.tx.onStatusChange = { [defaults] in defaults.set($0.rawValue, forKey: Self.tapStatusKey) }
         log.notice("login item status \(String(describing: self.loginItem.status), privacy: .public)")
+        #if DEBUG
+        if Self.debugArgument("--data-dir=") == nil { notifier.requestAuthorization() }
+        #else
         notifier.requestAuthorization()
+        #endif
         servicesProvider = ServicesProvider(model: self)
         NSApplication.shared.servicesProvider = servicesProvider
         #if DEBUG
@@ -110,6 +142,9 @@ final class AppModel: TransferDelegate {
             #if DEBUG
             if CommandLine.arguments.contains("--start-pairing") { beginPairing() }
             if let path = Self.debugArgument("--send-to-first=") { await sendToFirst(path) }
+            if Self.debugArgument("--data-dir=") != nil, let id = Self.debugArgument("--share-test-pattern-to=") {
+                await shareTestPattern(to: id)
+            }
             #endif
         }
     }
@@ -123,13 +158,14 @@ final class AppModel: TransferDelegate {
     var paired: [PairedDevice] { hub?.paired ?? [] }
     var nearby: [DiscoveredPeer] { hub?.nearby ?? [] }
     var pairingCode: String? { hub?.pairingCode }
+    var pairingTargetName: String? { hub?.pairingTarget?.name }
     var pairingURI: String? { hub?.pairingURI }
     var errorText: String? { startupError ?? hub?.lastError }
     func isOnline(_ id: String) -> Bool { hub?.online.contains(id) ?? false }
     var onlineDevices: [PairedDevice] { paired.filter { isOnline($0.id) } }
 
-    func beginPairing() {
-        guard let code = hub?.beginPairing() else { return }
+    func beginPairing(with target: DiscoveredPeer? = nil) {
+        guard let code = hub?.beginPairing(target: target) else { return }
         #if DEBUG
         log.notice("DEBUG pairing code: \(code, privacy: .public)")
         #endif
@@ -232,6 +268,82 @@ final class AppModel: TransferDelegate {
     // Screen mirroring
     func isMirroring(_ id: String) -> Bool { hub?.screen.active.contains(id) ?? false }
     func setReceiveScreen(_ device: PairedDevice, _ value: Bool) { hub?.setReceiveScreen(id: device.id, value) }
+    var screenShareTarget: String? { hub?.screenSender.sharing }
+    var screenShareError: String? { hub?.screenSender.lastError }
+    func supportsScreenRx(_ id: String) -> Bool { hub?.supportsScreenRx(id) == true }
+
+    func setScreenCodec(_ codec: ScreenCodec) {
+        screenCodec = codec
+        defaults.set(codec.rawValue, forKey: "orbit.screen.codec")
+    }
+
+    func setExtendedDisplay(_ enabled: Bool) {
+        extendedDisplayEnabled = enabled
+        defaults.set(enabled, forKey: "orbit.screen.extended")
+    }
+
+    func setExtendedSize(width: Int, height: Int) {
+        extendedWidth = width
+        extendedHeight = height
+        defaults.set(width, forKey: "orbit.screen.extendedWidth")
+        defaults.set(height, forKey: "orbit.screen.extendedHeight")
+    }
+
+    func stopScreenShare() { hub?.screenSender.stop() }
+
+    func shareScreen(to device: PairedDevice, window: Bool) {
+        guard let hub, supportsScreenRx(device.id), !preparingScreenShare, screenShareTarget == nil else { return }
+        preparingScreenShare = true
+        notice = nil
+        screenPicker.choose(window: window) { [weak self] result in
+            guard let self else { return }
+            preparingScreenShare = false
+            switch result {
+            case .success(let filter):
+                guard supportsScreenRx(device.id) else { screenPicker.close(); notice = "\(device.name) is offline"; return }
+                let capture = MacScreenCapture(filter: filter, onStop: { [weak self] in self?.screenPicker.close() })
+                hub.shareScreen(id: device.id, source: capture, width: capture.width, height: capture.height, fps: capture.fps, codec: screenCodec)
+            case .failure(let error):
+                if !(error is CancellationError) { notice = error.localizedDescription }
+            }
+        }
+    }
+
+    func extendScreen(to device: PairedDevice) {
+        guard let hub, extendedDisplayEnabled, supportsScreenRx(device.id), !preparingScreenShare, screenShareTarget == nil else { return }
+        preparingScreenShare = true
+        notice = nil
+        Task {
+            defer { preparingScreenShare = false }
+            do {
+                let display = try VirtualDisplay(width: extendedWidth, height: extendedHeight)
+                let filter = try await display.captureFilter()
+                let capture = MacScreenCapture(filter: filter, maxDimension: 4096, onStop: { display.close() })
+                guard supportsScreenRx(device.id) else { capture.stop(); notice = "\(device.name) is offline"; return }
+                hub.shareScreen(id: device.id, source: capture, width: capture.width, height: capture.height, fps: capture.fps, codec: screenCodec)
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    func chooseDownloadFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = downloadFolder
+        if panel.runModal() == .OK, let url = panel.url {
+            defaults.set(url.path, forKey: TransferSettings.destinationKey)
+            downloadFolder = url
+        }
+    }
+
+    func resetDownloadFolder() {
+        defaults.removeObject(forKey: TransferSettings.destinationKey)
+        downloadFolder = TransferSettings.destination(defaults: defaults, fallback: downloadFallback)
+    }
+
     // Mac to device
     func supportsAudioRx(_ id: String) -> Bool { hub?.supportsAudioRx(id) ?? false }
     func isSendingMacAudio(_ id: String) -> Bool { hub?.tx.sending.contains(id) ?? false }
@@ -417,6 +529,17 @@ final class AppModel: TransferDelegate {
         guard let device = onlineDevices.first else { return log.error("DEBUG send-to-first: no device came online") }
         log.notice("DEBUG send-to-first: sending \(path, privacy: .public) to \(device.name, privacy: .public)")
         send([URL(filePath: path)], to: device)
+    }
+    private func shareTestPattern(to id: String) async {
+        guard let hub else { return }
+        for _ in 0..<80 {
+            if hub.supportsScreenRx(id) {
+                hub.shareScreen(id: id, source: TestPatternCapture(), width: 640, height: 480, fps: 30, codec: screenCodec)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        log.error("DEBUG synthetic screen share: target did not come online")
     }
     #endif
 }

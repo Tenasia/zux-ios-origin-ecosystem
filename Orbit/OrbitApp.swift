@@ -7,8 +7,11 @@ struct OrbitApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        MenuBarExtra("Orbit", systemImage: "dot.radiowaves.left.and.right") {
+        MenuBarExtra {
             DeviceListView(model: model) { updater.checkForUpdates(nil) }
+        } label: {
+            Image(systemName: model.active.isEmpty ? "dot.radiowaves.left.and.right" : "arrow.up.arrow.down.circle.fill")
+                .accessibilityLabel(model.active.isEmpty ? "Orbit" : "Orbit, \(model.active.count) active transfers")
         }
         .menuBarExtraStyle(.window)
         Settings { SettingsView(model: model) }

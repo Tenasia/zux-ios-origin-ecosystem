@@ -273,7 +273,9 @@ The single‑file `file_offer` stays for programmatic use. Quick Drop UI always 
 ### Phase 7: Screen share, Mac → tablet
 **7.1** `Screen/ScreenSender.swift`: ScreenCaptureKit (`SCStream`, display or single window picker via `SCContentSharingPicker`) → VTCompressionSession (HEVC, low latency) → §3.6 stream. Reuse the Phase 6 framing.
 **7.2** **Stretch, extended display:** create a virtual display with private `CGVirtualDisplay` (no App Store, which is fine here) at the tablet's resolution, then capture *that* display. Gate it behind a "Labs" setting, since a private API can break on macOS updates.
-- **Verify:** `orbit-sim screen-view` shows the Mac screen. Window‑only mode shows just the chosen window.
+- Open the display menu for a paired peer that advertises `screen_rx`. Choose a display or one window in the macOS picker. The outgoing codec is HEVC by default and can be switched to H.264 in Settings.
+- The Labs switch exposes extended display sharing for tablets. Enter the tablet width and height in pixels. The virtual display exists for that share.
+- **Verify:** pair a simulator against Debug Orbit with a temporary data directory, then run `orbit-sim screen-view` with that simulator's identity. Share a display and then a single test window. For synthetic transport verification, launch Debug Orbit with `--data-dir=<temp>` and `--share-test-pattern-to=<sim device id>`, and run `orbit-sim screen-view --headless --seconds 6`.
 
 ### Phase 8: Android app (separate plan later; notes so the Mac side is ready)
 - One Kotlin + Jetpack Compose app for both devices. `NsdManager` for discovery. Ktor or plain `SSLSocket` for TLS with a pinned `X509TrustManager`.
