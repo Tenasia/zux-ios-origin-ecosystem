@@ -278,7 +278,7 @@ public final class DeviceHub {
     // MARK: Connections
 
     private func accept(_ nw: NWConnection) {
-        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file", "screen_rx", "screen_tx"]))
+        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file", "screen_rx", "screen_tx", "screen_control_rx"]))
         conn.start()
         Task { await run(conn) }
     }

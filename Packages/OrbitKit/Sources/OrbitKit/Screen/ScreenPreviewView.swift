@@ -2,7 +2,7 @@ import AVFoundation
 import AppKit
 
 /// Layer-hosting view for decoded frames. `present` may be called from any thread.
-public final class ScreenPreviewView: NSView, @unchecked Sendable {
+open class ScreenPreviewView: NSView, @unchecked Sendable {
     private let video = AVSampleBufferDisplayLayer()
     nonisolated(unsafe) private let renderer: AVSampleBufferVideoRenderer
     public override init(frame: NSRect) {
@@ -16,6 +16,8 @@ public final class ScreenPreviewView: NSView, @unchecked Sendable {
     public required init?(coder: NSCoder) { nil }
 
     nonisolated public func present(_ pixelBuffer: CVPixelBuffer) {
+        if renderer.status == .failed { renderer.flush() }
+        guard renderer.isReadyForMoreMediaData else { return }
         var format: CMVideoFormatDescription?
         guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixelBuffer, formatDescriptionOut: &format) == noErr, let format else { return }
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
@@ -23,7 +25,6 @@ public final class ScreenPreviewView: NSView, @unchecked Sendable {
         guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixelBuffer, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sample,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] else { return }
         attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true // no timebase: show each frame as soon as it is decoded
-        if renderer.status == .failed { renderer.flush() }
         renderer.enqueue(sample)
     }
 }

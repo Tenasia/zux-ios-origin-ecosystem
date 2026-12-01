@@ -19,7 +19,7 @@ public final class ScreenSession: @unchecked Sendable { // mutable state behind 
     public let codec: ScreenCodec
     let connectionOwner: ObjectIdentifier
     /// Frames waiting for the decoder; more than this and the oldest delta frames are dropped.
-    static let queueLimit = 8
+    static let queueLimit = 5
 
     struct State {
         var onFrame: (@Sendable (DecodedFrame) -> Void)?
@@ -28,6 +28,7 @@ public final class ScreenSession: @unchecked Sendable { // mutable state behind 
         var stats = ScreenStats()
         var connection: NWConnection?
         var ended = false
+        var canControl = false
         var queueDropped = 0
     }
     let lock = OSAllocatedUnfairLock(initialState: State())
@@ -49,6 +50,12 @@ public final class ScreenSession: @unchecked Sendable { // mutable state behind 
         set { lock.withLock { $0.onEnd = newValue } }
     }
     public var stats: ScreenStats { lock.withLock { $0.stats } }
+
+    public var canControl: Bool { lock.withLock { $0.canControl && !$0.ended } }
+
+    public func sendInput(_ input: ScreenInput) {
+        if canControl { send(.screenInput(sid: sid, input: input)) }
+    }
 
     /// Ends the stream from the Mac side and tells the device (`screen_stop`).
     @MainActor public func stop() { owner?.end(peerID: peerID, sid: sid, reason: "closed on this Mac", notify: true) }
@@ -118,6 +125,10 @@ public final class ScreenReceiver {
             let offer = Offer(sid: sid, owner: ownerID)
             pending[peerID] = offer
             Task { await accept(offer, peer: peer, pinned: pinned, codec: codec, w: w, h: h, fps: fps, send: send) }
+        case let .screenControl(sid, enabled):
+            if let session = sessions[peerID], session.sid == sid, session.connectionOwner == ownerID {
+                session.lock.withLock { $0.canControl = enabled }
+            }
         case let .screenStop(sid):
             if let offer = pending[peerID], offer.sid == sid, offer.owner == ownerID { pending[peerID] = nil }
             if sessions[peerID]?.connectionOwner == ownerID { end(peerID: peerID, sid: sid, reason: "stopped by device", notify: false) }

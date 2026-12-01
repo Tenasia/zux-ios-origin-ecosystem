@@ -49,6 +49,7 @@ final class AppModel: TransferDelegate {
     @ObservationIgnored private var servicesProvider: ServicesProvider?
     @ObservationIgnored private let notifier = Notifier()
     @ObservationIgnored let mirrors = MirrorWindows()
+    private(set) var mirrorPinned = false
     private static let onboardingKey = "orbit.onboardingShown"
     private static let audioModeKey = "orbit.audio.mode", tapStatusKey = "orbit.audio.tapStatus"
     /// Isolate the Debug instance's preferences from the installed build.
@@ -112,6 +113,9 @@ final class AppModel: TransferDelegate {
         extendedHeight = defaults.object(forKey: "orbit.screen.extendedHeight") as? Int ?? 2000
         guard let hub else { return }
         hub.receiver.delegate = self
+        mirrorPinned = defaults.bool(forKey: "orbit.mirror.pinned")
+        mirrors.pinned = mirrorPinned
+        mirrors.pinChanged = { [weak self] in self?.setMirrorPinned($0) }
         hub.screen.onStart = { [mirrors] in mirrors.start($0) }
         hub.tx.restore(status: AudioSender.Status(rawValue: defaults.string(forKey: Self.tapStatusKey) ?? "") ?? .notAsked)
         hub.tx.onStatusChange = { [defaults] in defaults.set($0.rawValue, forKey: Self.tapStatusKey) }
@@ -266,6 +270,13 @@ final class AppModel: TransferDelegate {
     func setReceiveAudio(_ device: PairedDevice, _ value: Bool) { hub?.setReceiveAudio(id: device.id, value) }
     func setVolume(_ device: PairedDevice, _ value: Double) { hub?.setVolume(id: device.id, value) }
     // Screen mirroring
+    func setMirrorPinned(_ value: Bool) {
+        mirrorPinned = value
+        defaults.set(value, forKey: "orbit.mirror.pinned")
+        mirrors.pinned = value
+    }
+
+    func showMirror(_ id: String) { mirrors.show(peer: id) }
     func isMirroring(_ id: String) -> Bool { hub?.screen.active.contains(id) ?? false }
     func setReceiveScreen(_ device: PairedDevice, _ value: Bool) { hub?.setReceiveScreen(id: device.id, value) }
     var screenShareTarget: String? { hub?.screenSender.sharing }

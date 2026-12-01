@@ -27,6 +27,8 @@ struct DeviceListView: View {
             }
             Divider()
             Button("Send File…") { model.pickAndSend() }.buttonStyle(.plain)
+            Toggle("Keep mirror on top", isOn: Binding(get: { model.mirrorPinned }, set: { model.setMirrorPinned($0) }))
+                .toggleStyle(.checkbox)
             SettingsLink { Text("Settings…") }.buttonStyle(.plain)
             Button("Check for Updates…", action: checkForUpdates).buttonStyle(.plain)
             Button("Quit Orbit") { NSApplication.shared.terminate(nil) }.buttonStyle(.plain)
@@ -49,7 +51,10 @@ struct DeviceListView: View {
                 Image(systemName: device.kind.symbol)
                 Text(device.name).lineLimit(1)
                 if model.isMirroring(device.id) {
-                    Label("Mirror", systemImage: "rectangle.on.rectangle").font(.caption2).foregroundStyle(Color.accentColor)
+                    Button { model.showMirror(device.id) } label: {
+                        Image(systemName: "rectangle.on.rectangle").foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain).help("Show this device’s mirror window")
                 }
                 Spacer()
                 if model.isOnline(device.id) {
@@ -206,6 +211,7 @@ struct SettingsView: View {
                 }
             }
             Section("Screen sharing") {
+                Toggle("Keep mirror windows on top", isOn: Binding(get: { model.mirrorPinned }, set: { model.setMirrorPinned($0) }))
                 Picker("Outgoing video codec", selection: Binding(get: { model.screenCodec }, set: { model.setScreenCodec($0) })) {
                     Text("HEVC").tag(ScreenCodec.hevc)
                     Text("H.264").tag(ScreenCodec.h264)

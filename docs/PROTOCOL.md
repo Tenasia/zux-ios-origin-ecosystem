@@ -208,3 +208,18 @@ mac    = HMAC-SHA256(key, msg) = 7e071c72064c4efa48476aaad3ef2139e1fa67486181e0a
 ```
 
 These vectors are asserted (encode and decode) in `Packages/OrbitKit/Tests/OrbitKitTests/GoldenVectorTests.swift`.
+
+### Optional screen control
+
+A Mac that can control an incoming full-display stream advertises `screen_control_rx`.
+After the phone approves Mirror & control and starts the video stream, it can send
+`screen_control {sid, enabled}` on the authenticated control connection. The Mac
+sends `screen_input {sid, input}` only while the corresponding session is enabled.
+The phone accepts commands only from that session's paired Mac. Older Orbit
+builds ignore these optional messages.
+
+Input actions are `tap`, `hold`, `swipe`, `back`, `home`, `recents`, `text` and
+`delete`. Pointer actions carry `x` and `y`. A swipe also carries `endX` and
+`endY`. Coordinates are integers from 0 to 10000, measured from the upper-left
+corner of the shared display. A text action carries up to 1024 UTF-8 bytes in
+`text`.

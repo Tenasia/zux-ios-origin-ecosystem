@@ -7,7 +7,10 @@ import os
 @MainActor final class MirrorWindowController: NSObject, NSWindowDelegate {
     let window: NSWindow
     private let session: ScreenSession
-    private let view = ScreenPreviewView(frame: .zero)
+    private let view = MirrorInputView(frame: .zero)
+    private var pinButton: NSButton?
+    private var navigationBar: NSTitlebarAccessoryViewController?
+    private let pinChanged: @MainActor (Bool) -> Void
     private let overlay = NSTextField(labelWithString: "")
     private let banner = NSTextField(labelWithString: "")
     private var timer: Timer?
@@ -17,8 +20,9 @@ import os
     private let onClosed: @MainActor () -> Void
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "mirror")
 
-    init(session: ScreenSession, showOverlay: Bool, frameHook: (@Sendable (DecodedFrame) -> Void)?, onClosed: @escaping @MainActor () -> Void) {
-        self.session = session; self.onClosed = onClosed
+    init(session: ScreenSession, showOverlay: Bool, pinned: Bool, frameHook: (@Sendable (DecodedFrame) -> Void)?,
+         pinChanged: @escaping @MainActor (Bool) -> Void, onClosed: @escaping @MainActor () -> Void) {
+        self.session = session; self.onClosed = onClosed; self.pinChanged = pinChanged
         let aspect = NSSize(width: session.width, height: session.height)
         let visible = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
         let scale = min(1, 960 / aspect.width, (visible.height * 0.8) / aspect.height, (visible.width * 0.8) / aspect.width)
@@ -30,6 +34,7 @@ import os
         window.contentAspectRatio = aspect
         window.contentMinSize = NSSize(width: 160, height: 160 * aspect.height / aspect.width)
         window.delegate = self
+        view.session = session
         window.contentView = view
         window.center()
 
@@ -46,6 +51,8 @@ import os
         ])
         let pin = NSButton(checkboxWithTitle: "Always on top", target: self, action: #selector(togglePin(_:)))
         let stats = NSButton(checkboxWithTitle: "Stats", target: self, action: #selector(toggleStats(_:)))
+        pinButton = pin
+        setPinned(pinned)
         stats.state = showOverlay ? .on : .off
         let stack = NSStackView(views: [pin, stats]); stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
@@ -53,6 +60,22 @@ import os
         let accessory = NSTitlebarAccessoryViewController()
         accessory.view = stack; accessory.layoutAttribute = .trailing
         window.addTitlebarAccessoryViewController(accessory)
+
+        let navigation = ["Back", "Home", "Recents"].enumerated().map { index, name in
+            let button = NSButton(title: name, target: self, action: #selector(navigate(_:)))
+            button.tag = index
+            return button
+        }
+        let controls = NSStackView(views: navigation)
+        controls.spacing = 6
+        controls.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+        controls.frame.size = controls.fittingSize
+        let navigationBar = NSTitlebarAccessoryViewController()
+        navigationBar.view = controls
+        navigationBar.layoutAttribute = .bottom
+        window.addTitlebarAccessoryViewController(navigationBar)
+        navigationBar.isHidden = !session.canControl
+        self.navigationBar = navigationBar
 
         let present = view
         session.onFrame = { f in present.present(f.pixelBuffer); frameHook?(f) }
@@ -62,16 +85,29 @@ import os
 
     func show() {
         window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(view)
         NSApp.activate()
     }
 
     /// Closes the window; closing it is what stops the stream (`windowWillClose`).
     func close() { window.close() }
 
-    @objc private func togglePin(_ sender: NSButton) { window.level = sender.state == .on ? .floating : .normal }
+    func setPinned(_ pinned: Bool) {
+        pinButton?.state = pinned ? .on : .off
+        window.level = pinned ? .floating : .normal
+    }
+
+    @objc private func togglePin(_ sender: NSButton) { pinChanged(sender.state == .on) }
+
+    @objc private func navigate(_ sender: NSButton) {
+        let actions: [ScreenInput.Action] = [.back, .home, .recents]
+        session.sendInput(ScreenInput(actions[sender.tag]))
+        window.makeFirstResponder(view)
+    }
     @objc private func toggleStats(_ sender: NSButton) { overlay.isHidden = sender.state != .on }
 
     private func tick() {
+        navigationBar?.isHidden = !session.canControl
         let s = session.stats, now = Date(), dt = now.timeIntervalSince(lastTick)
         let fps = Double(s.decoded - lastDecoded) / max(dt, 0.001)
         lastDecoded = s.decoded; lastTick = now
@@ -116,11 +152,18 @@ import os
     private var open: [String: MirrorWindowController] = [:]
     var frameHook: (@Sendable (DecodedFrame) -> Void)?
     var showOverlay = false
+    var pinned = false {
+        didSet { for controller in open.values { controller.setPinned(pinned) } }
+    }
+    var pinChanged: @MainActor (Bool) -> Void = { _ in }
+
+    func show(peer: String) { open[peer]?.show() }
 
     func start(_ session: ScreenSession) {
         open[session.peerID]?.close() // a new offer replaces the old stream
         let peer = session.peerID
-        let c = MirrorWindowController(session: session, showOverlay: showOverlay, frameHook: frameHook) { [weak self] in self?.open[peer] = nil }
+        let c = MirrorWindowController(session: session, showOverlay: showOverlay, pinned: pinned, frameHook: frameHook,
+                                       pinChanged: { [weak self] in self?.pinChanged($0) }) { [weak self] in self?.open[peer] = nil }
         open[peer] = c
         c.show()
     }
