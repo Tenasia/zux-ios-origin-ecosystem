@@ -18,9 +18,9 @@ secrets in `orbit-release`, which is limited to version tags. GitHub Pages
 uses GitHub Actions. The `gh-pages` branch keeps the feed history.
 
 Applications verify the delivered artifacts using their existing signing
-identities. Orbit checks for updates in Mac Settings via the menu-bar
-options and in Android Settings under App updates. Android may show the
-system installer confirmation.
+identities. Choose **Check for Updates…** under the Mac menu-bar panel's
+more options or **Check for updates** under **App updates** in Android
+Settings. Android may show the system installer confirmation.
 
 Android debug builds use the developer's debug certificate. Keep those
 builds on a separate test device or use the production APK when testing
