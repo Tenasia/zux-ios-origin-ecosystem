@@ -39,7 +39,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: brew install xcodegen
-      - run: swift test --package-path Packages/OrbitKit
+      - run: |
+          swift test --package-path Packages/OrbitKit
+          git restore -- Packages/OrbitKit/Package.resolved
       - name: Build and sign Mac release
         env:
           GH_TOKEN: ${{ github.token }}
