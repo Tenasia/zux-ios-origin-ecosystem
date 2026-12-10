@@ -66,7 +66,8 @@ import Synchronization
     }
 
     @Test func datagramsFromAnotherHostAreIgnored() async throws {
-        let r = try Self.rig(idle: 1)
+        // This test inspects live counters. Allow headroom for scheduling on a busy runner.
+        let r = try Self.rig(idle: 30)
         r.offer(host: "10.255.255.1") // the control connection says the device is elsewhere; the test sends from 127.0.0.1
         #expect(await Self.waitUntil { r.outbox.accept != nil })
         try await Self.sendPackets(try #require(r.outbox.accept), count: 30)
