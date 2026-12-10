@@ -23,12 +23,12 @@ class Identity(private val privateKey: PrivateKey, private val chain: Array<X509
     val fingerprint: ByteArray = MessageDigest.getInstance("SHA-256").digest(chain[0].encoded)
     val fingerprintHex: String get() = fingerprint.toHex()
 
-    /** Presents our certificate whenever the Mac asks for a client certificate. */
+    /** Presents our certificate as a client (control connection, outgoing file stream) and as the server of an incoming file stream. */
     val keyManager = object : X509ExtendedKeyManager() {
         override fun getClientAliases(keyType: String?, issuers: Array<Principal>?) = arrayOf(ALIAS)
         override fun chooseClientAlias(keyType: Array<String>?, issuers: Array<Principal>?, socket: Socket?) = ALIAS
-        override fun getServerAliases(keyType: String?, issuers: Array<Principal>?): Array<String>? = null
-        override fun chooseServerAlias(keyType: String?, issuers: Array<Principal>?, socket: Socket?): String? = null
+        override fun getServerAliases(keyType: String?, issuers: Array<Principal>?): Array<String>? = arrayOf(ALIAS)
+        override fun chooseServerAlias(keyType: String?, issuers: Array<Principal>?, socket: Socket?): String? = ALIAS // file-stream listener (A3)
         override fun getCertificateChain(alias: String?) = if (alias == ALIAS) chain else null
         override fun getPrivateKey(alias: String?) = if (alias == ALIAS) privateKey else null
     }

@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Orbit sends your Mac's audio to your other devices when you turn that on.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Orbit uses Bluetooth to find nearby devices during pairing.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_orbit._tcp</string>
@@ -42,6 +44,11 @@
 			<string>sendWithOrbit</string>
 			<key>NSPortName</key>
 			<string>Orbit</string>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSApplicationIdentifier</key>
+				<string>com.apple.finder</string>
+			</dict>
 			<key>NSSendFileTypes</key>
 			<array>
 				<string>public.item</string>

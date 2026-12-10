@@ -34,8 +34,6 @@ final class AppModel: TransferDelegate {
     let loginItem = LoginItem()
     private(set) var active: [ActiveTransfer] = []
     private(set) var recent: [RecentTransfer] = []
-    /// Files dropped on the general drop zone while several devices are online: waiting for the user to pick one.
-    private(set) var pendingURLs: [URL] = []
     private(set) var notice: String?
     private(set) var downloadFolder = URL.downloadsDirectory.appending(path: "Orbit")
     @ObservationIgnored private var downloadFallback: URL?
@@ -47,8 +45,9 @@ final class AppModel: TransferDelegate {
     @ObservationIgnored private let screenPicker = ScreenSharePicker()
     private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
     @ObservationIgnored private var servicesProvider: ServicesProvider?
-    @ObservationIgnored private let notifier = Notifier()
+    let notifier = Notifier()
     @ObservationIgnored let mirrors = MirrorWindows()
+    let desk = DeskPointerControl()
     private(set) var mirrorPinned = false
     private static let onboardingKey = "orbit.onboardingShown"
     private static let audioModeKey = "orbit.audio.mode", tapStatusKey = "orbit.audio.tapStatus"
@@ -116,6 +115,7 @@ final class AppModel: TransferDelegate {
         mirrorPinned = defaults.bool(forKey: "orbit.mirror.pinned")
         mirrors.pinned = mirrorPinned
         mirrors.pinChanged = { [weak self] in self?.setMirrorPinned($0) }
+        hub.onDeskSessionEnded = { [weak desk] id in if desk?.peer == id { desk?.stop() } }
         hub.screen.onStart = { [mirrors] in mirrors.start($0) }
         hub.tx.restore(status: AudioSender.Status(rawValue: defaults.string(forKey: Self.tapStatusKey) ?? "") ?? .notAsked)
         hub.tx.onStatusChange = { [defaults] in defaults.set($0.rawValue, forKey: Self.tapStatusKey) }
@@ -161,6 +161,7 @@ final class AppModel: TransferDelegate {
 
     var paired: [PairedDevice] { hub?.paired ?? [] }
     var nearby: [DiscoveredPeer] { hub?.nearby ?? [] }
+    private(set) var bluetoothPairing: BluetoothPairing?
     var pairingCode: String? { hub?.pairingCode }
     var pairingTargetName: String? { hub?.pairingTarget?.name }
     var pairingURI: String? { hub?.pairingURI }
@@ -173,6 +174,29 @@ final class AppModel: TransferDelegate {
         #if DEBUG
         log.notice("DEBUG pairing code: \(code, privacy: .public)")
         #endif
+    }
+
+    func beginBluetoothPairing() {
+        guard let uri = pairingURI, let pairing = BluetoothPairing(pairingURI: uri) else { return }
+        bluetoothPairing?.stop()
+        bluetoothPairing = pairing
+        watchBluetoothPairing(pairing, uri: uri)
+    }
+
+    private func watchBluetoothPairing(_ pairing: BluetoothPairing, uri: String) {
+        withObservationTracking {
+            _ = pairingURI
+        } onChange: { [weak self, weak pairing] in
+            Task { @MainActor in
+                guard let self, let pairing, self.bluetoothPairing === pairing else { return }
+                if self.pairingURI == uri {
+                    self.watchBluetoothPairing(pairing, uri: uri)
+                } else {
+                    pairing.stop()
+                    self.bluetoothPairing = nil
+                }
+            }
+        }
     }
 
     func cancelPairing() { hub?.cancelPairing() }
@@ -205,24 +229,34 @@ final class AppModel: TransferDelegate {
 
     // MARK: Sending
 
-    /// A drop on a device row sends there. A drop on the general zone sends to the only online device, or asks which one.
+    /// A drop on a device row sends there. Files without a target get an explicit recipient.
     func dropped(_ urls: [URL], on device: PairedDevice?) {
         guard !urls.isEmpty else { return }
         notice = nil
         if let device { return send(urls, to: device) }
-        switch onlineDevices.count {
-        case 0: notice = "No device is online"
-        case 1: send(urls, to: onlineDevices[0])
-        default: pendingURLs = urls
+
+        let devices = onlineDevices
+        let alert = NSAlert()
+        NSApp.activate()
+        guard !devices.isEmpty else {
+            alert.messageText = "No device is online"
+            alert.informativeText = "Open Orbit on your phone or tablet and connect both devices to the same Wi-Fi."
+            alert.runModal()
+            return
         }
-    }
 
-    func choose(_ device: PairedDevice) {
-        send(pendingURLs, to: device)
-        pendingURLs = []
+        alert.messageText = urls.count == 1 ? "Send \(urls[0].lastPathComponent)" : "Send \(urls.count) files"
+        alert.informativeText = "Choose the device that should receive the files."
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+        picker.addItems(withTitles: devices.map { "\($0.name) · \($0.kind.rawValue.capitalized)" })
+        picker.setAccessibilityLabel("Receiving device")
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Send")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,
+              devices.indices.contains(picker.indexOfSelectedItem) else { return }
+        send(urls, to: devices[picker.indexOfSelectedItem])
     }
-
-    func cancelPending() { pendingURLs = [] }
 
     func send(_ urls: [URL], to device: PairedDevice) {
         guard let hub else { return }
@@ -240,12 +274,14 @@ final class AppModel: TransferDelegate {
 
     func cancel(_ transfer: ActiveTransfer) { transfer.progress.cancel() }
 
-    func pickAndSend() {
+    func pickAndSend(to device: PairedDevice? = nil) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
+        panel.prompt = device == nil ? "Choose Files" : "Send"
+        NSApp.activate()
         guard panel.runModal() == .OK else { return }
-        dropped(panel.urls, on: nil)
+        dropped(panel.urls, on: device)
     }
 
     /// Loads the file URLs from a SwiftUI drop, then routes them like any other drop.
@@ -269,6 +305,17 @@ final class AppModel: TransferDelegate {
     func audioLevel(_ id: String) -> Float { hub?.audio.level(id: id) ?? 0 }
     func setReceiveAudio(_ device: PairedDevice, _ value: Bool) { hub?.setReceiveAudio(id: device.id, value) }
     func setVolume(_ device: PairedDevice, _ value: Double) { hub?.setVolume(id: device.id, value) }
+    func supportsDeskControl(_ id: String) -> Bool { hub?.capabilities[id]?.contains("desk_control") == true }
+    func canShareDesk(_ id: String) -> Bool { hub?.deskSessions[id] != nil }
+
+    func shareDesk(with device: PairedDevice, edge: DeskPointerControl.Edge) {
+        guard let hub, let sid = hub.deskSessions[device.id] else { return }
+        let id = device.id
+        if !desk.arm(peer: id, edge: edge, send: { [weak hub] in hub?.sendDeskInput($0, to: id, sid: sid) }) {
+            notice = "Allow Orbit in Mac Accessibility to share your keyboard and mouse. If macOS asks, also allow Input Monitoring, then try again."
+        }
+    }
+
     // Screen mirroring
     func setMirrorPinned(_ value: Bool) {
         mirrorPinned = value

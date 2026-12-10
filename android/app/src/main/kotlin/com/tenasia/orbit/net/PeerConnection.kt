@@ -14,7 +14,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** A framed, ping-supervised control connection over an established TLS link (PROTOCOL.md §3). Ping/pong never reach [run]'s callback. */
 class PeerConnection(private val link: TlsLink, private val clock: () -> Long = SystemClock::elapsedRealtime) {
     private val out = Channel<ByteArray>(Channel.UNLIMITED)
+    @Volatile var capabilities: List<String> = emptyList()
+        internal set
     val peerFp: ByteArray get() = link.peerFp
+    /** The Mac's address; file streams connect (or listen for connections) from this host (PROTOCOL.md §5). */
+    val remoteHost: java.net.InetAddress get() = link.socket.inetAddress
 
     fun send(m: Message) { out.trySend(m.framed()) }
     fun close() { runCatching { link.socket.close() } }

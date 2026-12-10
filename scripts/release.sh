@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 VERSION="${1:?usage: scripts/release.sh <version>}"
 TAG="v$VERSION"
 IDENTITY="${IDENTITY:-Orbit Self-Signed}"
-BUILD="$(git rev-list --count HEAD)"   # identical on every machine; grows with each commit on main
+BUILD="$((1000 + $(git rev-list --count HEAD)))"   # exceeds older local builds; grows on main
 REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 
 [ -z "$(git status --porcelain)" ] || { echo "error: working tree not clean"; exit 1; }
@@ -57,6 +57,7 @@ else
   SIG_ATTRS="$("$SIGN_UPDATE" "$ZIP")"   # key from login Keychain
 fi
 echo "$SIG_ATTRS"
+printf '%s\n' "$SIG_ATTRS" > dist.noindex/sparkle-signature.txt
 
 if [ "${DRY_RUN:-0}" = 1 ]; then echo "DRY_RUN: built $DMG and $ZIP, not publishing"; exit 0; fi
 

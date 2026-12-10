@@ -3,9 +3,17 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Only for the tile's "newest screenshot"; requested in-app on a tap. Never granted by tooling. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Also satisfies the connectedDevice foreground-service prerequisite (a normal, install-time permission). -->
@@ -18,17 +26,46 @@
     <application
         android:name=".OrbitApp"
         android:label="Orbit"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <activity android:name=".ui.ShareActivity" android:exported="true" android:label="Orbit: send to Mac"
+            android:theme="@android:style/Theme.Material.Light.Dialog" android:excludeFromRecents="true" android:taskAffinity="">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ui.QuickDropActivity" android:exported="false" android:label="Drop to Mac"
+            android:theme="@android:style/Theme.Material.Light.Dialog" android:excludeFromRecents="true" android:taskAffinity="" />
+        <service android:name=".service.DropTile" android:exported="true" android:label="Drop to Mac" android:icon="@drawable/ic_orbit"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+        <service android:name=".media.OrbitControlService" android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:label="Orbit remote control">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/orbit_control_service" />
+        </service>
+        <receiver android:name=".files.TransferActionReceiver" android:exported="false" />
         <!-- connectedDevice: we hold a long-lived network connection to a paired companion device (the Mac). dataSync times out
              after ~6 h on API 35+, specialUse needs a store-review justification, and mediaPlayback/mediaProjection do not apply
              until audio/screen capture exist (A4/A6 add mediaProjection while capturing). Prerequisite: CHANGE_WIFI_MULTICAST_STATE above. -->
-        <service android:name=".service.OrbitService" android:exported="false" android:foregroundServiceType="connectedDevice" />
+        <service android:name=".service.OrbitService" android:exported="false" android:foregroundServiceType="connectedDevice|mediaProjection" />
         <receiver android:name=".update.InstallResultReceiver" android:exported="false" />
     </application>
 </manifest>

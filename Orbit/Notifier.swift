@@ -1,17 +1,19 @@
 import AppKit
+import Observation
 import UserNotifications
 import os
 import OrbitKit
 
 /// Quick Drop banners: one notification per offered batch with Accept / Accept & Open / Decline, and "Received" banners with Reveal.
-@MainActor final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+@MainActor @Observable final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private enum Action {
         static let accept = "orbit.accept", acceptOpen = "orbit.acceptOpen", decline = "orbit.decline", reveal = "orbit.reveal"
     }
     private enum Category { static let drop = "orbit.drop", received = "orbit.received" }
 
     private let center = UNUserNotificationCenter.current()
-    private var pending: [String: CheckedContinuation<DropDecision, Never>] = [:]
+    private(set) var offers: [IncomingDrop] = []
+    @ObservationIgnored private var pending: [String: CheckedContinuation<DropDecision, Never>] = [:]
     private let log = Logger(subsystem: "com.tenasia.orbit", category: "drop")
 
     override init() {
@@ -39,23 +41,27 @@ import OrbitKit
         }
     }
 
-    /// Posts the banner and waits for the person's choice. Declines at once if notifications cannot be shown.
+    /// Keep the offer available in Orbit even when macOS cannot deliver a banner.
     func ask(_ drop: IncomingDrop) async -> DropDecision {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<DropDecision, Never>) in
                 pending[drop.id] = continuation
+                offers.append(drop)
                 Task {
+                    guard pending[drop.id] != nil else { return }
                     let content = UNMutableNotificationContent()
                     content.title = "\(drop.peerName) wants to send you \(drop.title)"
                     content.body = Self.body(for: drop)
                     content.categoryIdentifier = Category.drop
                     content.userInfo = ["did": drop.id]
                     content.sound = .default
-                    do { try await center.add(UNNotificationRequest(identifier: drop.id, content: content, trigger: nil)) }
-                    catch {
-                        let status = await center.notificationSettings().authorizationStatus.rawValue
-                        log.error("cannot show the banner for drop \(drop.id, privacy: .public): notification permission is not granted (status \(status), \(error.localizedDescription, privacy: .public)); declining")
-                        resolve(drop.id, .decline)
+                    do {
+                        try await center.add(UNNotificationRequest(identifier: drop.id, content: content, trigger: nil))
+                        if pending[drop.id] == nil {
+                            center.removeDeliveredNotifications(withIdentifiers: [drop.id])
+                        }
+                    } catch {
+                        log.error("cannot show incoming drop banner: \(error.localizedDescription, privacy: .public)")
                     }
                 }
                 if Task.isCancelled { resolve(drop.id, .decline) } // cancellation may have fired before the continuation was registered
@@ -63,7 +69,6 @@ import OrbitKit
         } onCancel: {
             Task { @MainActor in
                 self.resolve(drop.id, .decline) // offer timed out
-                self.center.removeDeliveredNotifications(withIdentifiers: [drop.id])
             }
         }
     }
@@ -85,8 +90,11 @@ import OrbitKit
         return drop.items.count > 3 ? names + ", …" : names
     }
 
-    private func resolve(_ id: String, _ decision: DropDecision) {
-        pending.removeValue(forKey: id)?.resume(returning: decision)
+    func resolve(_ id: String, _ decision: DropDecision) {
+        guard let continuation = pending.removeValue(forKey: id) else { return }
+        offers.removeAll { $0.id == id }
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+        continuation.resume(returning: decision)
     }
 
     private func handle(action: String, did: String?, path: String?) {

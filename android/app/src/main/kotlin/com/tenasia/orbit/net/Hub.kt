@@ -47,6 +47,12 @@ class Hub(
     private val jobs = HashMap<String, Job>()
     private val conns = ConcurrentHashMap<String, PeerConnection>()
     private val kicks = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    /** Receives every message the hub does not handle itself (files, drops). Called on an IO thread: must not block. */
+    @Volatile var messageHandler: ((PairedMac, PeerConnection, Message) -> Unit)? = null
+    @Volatile var closeHandler: ((PeerConnection) -> Unit)? = null
+    fun connection(id: String): PeerConnection? = conns[id]
+    fun peerName(id: String): String? = store.get(id)?.name
+    fun pinnedFingerprint(id: String): String? = store.get(id)?.fingerprint
 
     /** One-line state for the notification. */
     fun summary(all: Collection<MacStatus> = _status.value.values): String = when {
@@ -75,6 +81,11 @@ class Hub(
         jobs[id] = scope.launch { supervise(id) }
     }
 
+    @Synchronized private fun refreshSupervisor(id: String) {
+        if (_status.value[id]?.link != Link.Online) jobs.remove(id)?.cancel()
+        superviseMac(id)
+    }
+
     private fun set(mac: PairedMac, link: Link, detail: String = "") {
         _status.update { it + (mac.id to MacStatus(mac, link, detail)) }
         Log.i(TAG, "${mac.name}: $link $detail".trim())
@@ -85,10 +96,12 @@ class Hub(
         while (true) {
             val mac = store.get(id) ?: run { _status.update { it - id }; return }
             set(mac, Link.Searching)
-            val peer = discovery.peers.map { l -> l.firstOrNull { it.id == id } }.first { it != null }!!
+            val cached = mac.endpoint
+            val seen = discovery.peers.value.firstOrNull { it.id == id }
+                ?: if (cached == null) discovery.peers.map { peers -> peers.firstOrNull { it.id == id } }.first { it != null } else null
             set(mac, Link.Connecting)
             var onlineAt = 0L
-            val (reason, detail) = attempt(mac, peer) { onlineAt = SystemClock.elapsedRealtime(); set(mac, Link.Online) }
+            val (reason, detail) = attempt(mac, seen) { onlineAt = SystemClock.elapsedRealtime(); set(mac, Link.Online) }
             val onlineSec = if (onlineAt == 0L) 0.0 else (SystemClock.elapsedRealtime() - onlineAt) / 1000.0
             val present = discovery.peers.value.any { it.id == id }
             when (val d = controller.onAttemptEnded(onlineSec, reason, present)) {
@@ -106,28 +119,54 @@ class Hub(
         }
     }
 
-    /** One connect + run cycle. Returns why it ended. The port is resolved fresh each time, never cached. */
-    private suspend fun attempt(mac: PairedMac, seen: Peer, onOnline: () -> Unit): Pair<EndReason, String> {
-        val peer = discovery.resolveFresh(seen.serviceName) ?: return EndReason.ConnectFailed to "resolve failed"
-        val link = try {
-            withContext(Dispatchers.IO) { Tls.connect(identity, peer.host, peer.port, { it.toHex() == mac.fingerprint }) }
-        } catch (e: PinMismatchException) {
-            return EndReason.PinMismatch to e.message.orEmpty()
-        } catch (e: CancellationException) { throw e
-        } catch (e: Exception) { return EndReason.ConnectFailed to "connect: ${e.message}" }
+    /** Try the address received directly from the Mac before a Bonjour record that may outlive a network switch. */
+    private suspend fun attempt(mac: PairedMac, seen: Peer?, onOnline: () -> Unit): Pair<EndReason, String> {
+        val cached = mac.endpoint
+        val cachedResult = cached?.let { endpoint ->
+            try {
+                Result.success(connectPinned(mac, InetAddress.getByName(endpoint.host), endpoint.port, if (seen == null) 10_000 else 2_500))
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Result.failure(e) }
+        }
+        val link = cachedResult?.getOrNull() ?: run {
+            val fresh = seen?.let { discovery.resolveFresh(it.serviceName) }
+            val failure = cachedResult?.exceptionOrNull()
+            if (fresh == null) return EndReason.ConnectFailed to (failure?.message ?: "resolve failed")
+            // A cached IP may have been reassigned. Only a mismatch at the freshly resolved address stops reconnecting.
+            if (cached != null && fresh.host.hostAddress == cached.host && fresh.port == cached.port && failure !is PinMismatchException) {
+                return EndReason.ConnectFailed to (failure?.message ?: "connect failed")
+            }
+            try {
+                connectPinned(mac, fresh.host, fresh.port)
+            } catch (e: PinMismatchException) { return EndReason.PinMismatch to e.message.orEmpty() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { return EndReason.ConnectFailed to "connect: ${e.message}" }
+        }
         val conn = PeerConnection(link)
         conns[mac.id] = conn
         var unpaired = false
+        var online = false
         try {
             val why = conn.run(listOf(hello)) { m ->
                 when {
-                    m is Message.Hello -> if (m.id == mac.id) onOnline()
+                    m is Message.Hello -> if (m.id == mac.id) {
+                        conn.capabilities = m.caps
+                        online = true
+                        onOnline()
+                    }
                     m is Message.Unpair || (m is Message.Error && m.code == "not_paired") -> { unpaired = true; conn.close() }
+                    else -> if (online) messageHandler?.invoke(mac, conn, m)
                 }
             }
             return (if (unpaired) EndReason.Unpaired else EndReason.Closed) to why
-        } finally { conns.remove(mac.id, conn) }
+        } finally {
+            conns.remove(mac.id, conn)
+            closeHandler?.invoke(conn)
+        }
     }
+
+    private suspend fun connectPinned(mac: PairedMac, host: InetAddress, port: Int, timeoutMs: Int = 10_000) =
+        withContext(Dispatchers.IO) { Tls.connect(identity, host, port, { it.toHex() == mac.fingerprint }, timeoutMs) }
 
     /** Pairs with a peer found by discovery: accept any certificate for this one connection, the code's HMAC binds both fingerprints. */
     suspend fun pair(peer: Peer, code: String): PairResult = pairAt(peer.host, peer.port, code, null)
@@ -135,10 +174,14 @@ class Hub(
     /** Pairs from a scanned QR: the TLS certificate must be the one the QR names. */
     suspend fun pair(uri: PairingUri): PairResult = pairAt(withContext(Dispatchers.IO) { InetAddress.getByName(uri.host) }, uri.port, uri.code, uri)
 
-    internal suspend fun pairAt(host: InetAddress, port: Int, code: String, uri: PairingUri?): PairResult {
+    suspend fun pairNearby(uri: PairingUri): PairResult = pairAt(
+        withContext(Dispatchers.IO) { InetAddress.getByName(uri.host) }, uri.port, uri.code, uri, PairedEndpoint(uri.host, uri.port),
+    )
+
+    internal suspend fun pairAt(host: InetAddress, port: Int, code: String, uri: PairingUri?, endpoint: PairedEndpoint? = null): PairResult {
         val link = try {
             withContext(Dispatchers.IO) { Tls.connect(identity, host, port, { uri == null || qrFingerprintMatches(uri, it) }) }
-        } catch (e: PinMismatchException) { return PairResult.Failed("Certificate does not match the QR code")
+        } catch (e: PinMismatchException) { return PairResult.Failed("Certificate does not match the selected Mac")
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { return PairResult.Failed("Cannot connect: ${e.message}") }
         val handshake = PairingHandshake(code, identity.fingerprint, link.peerFp, uri)
@@ -152,10 +195,15 @@ class Hub(
         conn.close()
         return when (val o = outcome) {
             is PairOutcome.Paired -> {
-                store.upsert(o.mac)
-                Log.i(TAG, "paired with ${o.mac.name} (${o.mac.id})")
-                superviseMac(o.mac.id)
-                PairResult.Ok(o.mac)
+                val old = store.get(o.mac.id)
+                // Cache the authenticated address so the first connection can succeed before discovery catches up.
+                val verifiedEndpoint = endpoint ?: PairedEndpoint(uri?.host ?: host.hostAddress, port)
+                val paired = o.mac.copy(endpoint = verifiedEndpoint)
+                store.upsert(paired)
+                Log.i(TAG, "paired with ${paired.name} (${paired.id})")
+                if (old?.endpoint != verifiedEndpoint) refreshSupervisor(paired.id)
+                else superviseMac(paired.id)
+                PairResult.Ok(paired)
             }
             is PairOutcome.Failed -> PairResult.Failed(o.reason)
             PairOutcome.Pending -> PairResult.Failed(if (ended == null) "Timed out" else "Closed before pairing finished: $ended")

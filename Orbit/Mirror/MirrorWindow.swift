@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import OrbitKit
 import os
+import QuartzCore
 
 /// Window showing one device's mirrored screen: aspect-locked to the stream, with an always-on-top toggle and a stats overlay.
 @MainActor final class MirrorWindowController: NSObject, NSWindowDelegate {
@@ -9,12 +10,18 @@ import os
     private let session: ScreenSession
     private let view = MirrorInputView(frame: .zero)
     private var pinButton: NSButton?
-    private var navigationBar: NSTitlebarAccessoryViewController?
+    private var controlButton: NSButton?
+    private var navigationButtons: [NSButton] = []
+    private var minimumMirrorWidth: CGFloat = 160
     private let pinChanged: @MainActor (Bool) -> Void
     private let overlay = NSTextField(labelWithString: "")
     private let banner = NSTextField(labelWithString: "")
     private var timer: Timer?
-    private var lastDecoded = 0, lastTick = Date()
+    private let latestFrame = OSAllocatedUnfairLock<DecodedFrame?>(initialState: nil)
+    private var displayLink: CADisplayLink?
+    private var lastSubmissionTime = -Double.infinity
+    private var submitted = 0, lastSubmitted = 0, lastDecoded = 0
+    private var lastTick = ProcessInfo.processInfo.systemUptime
     private var ended = false
     private var windowClosed = false
     private let onClosed: @MainActor () -> Void
@@ -66,19 +73,37 @@ import os
             button.tag = index
             return button
         }
-        let controls = NSStackView(views: navigation)
+        let control = NSButton(checkboxWithTitle: "Keyboard & mouse", target: self, action: #selector(toggleControl(_:)))
+        control.keyEquivalent = "k"
+        control.keyEquivalentModifierMask = [.control, .shift]
+        controlButton = control
+        navigationButtons = navigation
+        view.controlReleased = { [weak self] in self?.setControl(false) }
+        let controls = NSStackView(views: [control] + navigation)
         controls.spacing = 6
         controls.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
         controls.frame.size = controls.fittingSize
+        minimumMirrorWidth = max(minimumMirrorWidth, controls.frame.width)
+        window.contentMinSize = NSSize(width: minimumMirrorWidth, height: minimumMirrorWidth * aspect.height / aspect.width)
+        if window.contentRect(forFrameRect: window.frame).width < minimumMirrorWidth {
+            window.setContentSize(window.contentMinSize)
+        }
         let navigationBar = NSTitlebarAccessoryViewController()
         navigationBar.view = controls
         navigationBar.layoutAttribute = .bottom
         window.addTitlebarAccessoryViewController(navigationBar)
-        navigationBar.isHidden = !session.canControl
-        self.navigationBar = navigationBar
+        updateControl()
 
-        let present = view
-        session.onFrame = { f in present.present(f.pixelBuffer); frameHook?(f) }
+        let pending = latestFrame
+        session.onFrame = { frame in
+            pending.withLock { $0 = frame }
+            frameHook?(frame)
+        }
+        let rate = Float(min(session.fps, 60))
+        let link = view.displayLink(target: self, selector: #selector(presentLatestFrame(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
         session.onEnd = { [weak self] reason in self?.streamEnded(reason) }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
     }
@@ -99,18 +124,57 @@ import os
 
     @objc private func togglePin(_ sender: NSButton) { pinChanged(sender.state == .on) }
 
+    @objc private func toggleControl(_ sender: NSButton) { setControl(sender.state == .on) }
+
+    private func setControl(_ enabled: Bool) {
+        view.controlEnabled = enabled && session.canControl && !ended
+        updateControl()
+        if view.controlEnabled { window.makeFirstResponder(view) }
+    }
+
+    private func updateControl() {
+        let ready = session.canControl && !ended
+        if !ready && view.controlEnabled { view.controlEnabled = false }
+        controlButton?.isEnabled = ready
+        controlButton?.state = view.controlEnabled ? .on : .off
+        controlButton?.toolTip = ready
+            ? "Send input while this window is active. Control–Shift–K toggles control. Escape turns it off."
+            : "Start Mirror & control in Orbit on your Android device."
+        for button in navigationButtons { button.isEnabled = view.controlEnabled }
+    }
+
+    func windowDidResignKey(_ notification: Notification) { view.cancelGesture() }
+
     @objc private func navigate(_ sender: NSButton) {
+        guard view.canForwardInput else { return }
         let actions: [ScreenInput.Action] = [.back, .home, .recents]
         session.sendInput(ScreenInput(actions[sender.tag]))
         window.makeFirstResponder(view)
     }
     @objc private func toggleStats(_ sender: NSButton) { overlay.isHidden = sender.state != .on }
 
+    @objc private func presentLatestFrame(_ link: CADisplayLink) {
+        let interval = 1 / Double(min(session.fps, 60))
+        // Display-link rate requests are advisory. Enforce the cap when macOS chooses a faster cadence.
+        if link.targetTimestamp - link.timestamp < interval - 0.00025,
+           link.targetTimestamp - lastSubmissionTime < interval - 0.00025 { return }
+        let frame = latestFrame.withLock { pending in
+            defer { pending = nil }
+            return pending
+        }
+        if let frame, view.present(frame.pixelBuffer) {
+            submitted += 1
+            lastSubmissionTime = link.targetTimestamp
+        }
+    }
+
     private func tick() {
-        navigationBar?.isHidden = !session.canControl
-        let s = session.stats, now = Date(), dt = now.timeIntervalSince(lastTick)
-        let fps = Double(s.decoded - lastDecoded) / max(dt, 0.001)
-        lastDecoded = s.decoded; lastTick = now
+        updateControl()
+        let now = ProcessInfo.processInfo.systemUptime
+        let s = session.stats, dt = max(now - lastTick, 0.001)
+        let fps = Double(submitted - lastSubmitted) / dt
+        let decodedFPS = Double(s.decoded - lastDecoded) / dt
+        lastDecoded = s.decoded; lastSubmitted = submitted; lastTick = now
         let width = s.decodedWidth > 0 ? s.decodedWidth : session.width
         let height = s.decodedHeight > 0 ? s.decodedHeight : session.height
         let aspect = NSSize(width: width, height: height)
@@ -119,16 +183,23 @@ import os
             let scale = min(window.contentView?.frame.width ?? 640, available.width * 0.8) / aspect.width
             let fitted = min(scale, available.height * 0.75 / aspect.height)
             window.contentAspectRatio = aspect
-            window.contentMinSize = NSSize(width: 160, height: 160 * aspect.height / aspect.width)
-            window.setContentSize(NSSize(width: aspect.width * fitted, height: aspect.height * fitted))
+            window.contentMinSize = NSSize(width: minimumMirrorWidth, height: minimumMirrorWidth * aspect.height / aspect.width)
+            let width = max(minimumMirrorWidth, aspect.width * fitted)
+            window.setContentSize(NSSize(width: width, height: width * aspect.height / aspect.width))
         }
-        overlay.stringValue = String(format: " %.1f fps  decode %.1f ms  %dx%d \n dropped %d  errors %d  key req %d ", fps, s.lastDecodeMs, width, height, s.dropped, s.errors, s.keyframeRequests)
+        overlay.stringValue = String(format: " %.1f fps submitted · %.1f decoded  %dx%d \n decode %.1f ms · dropped %d · errors %d ", fps, decodedFPS, width, height, s.lastDecodeMs, s.dropped, s.errors)
+        if let estimate = s.captureToDecodeMs, let rtt = s.clockRTTMs {
+            overlay.stringValue += String(format: "\n capture → decode ~%.0f ms · RTT %.0f ms ", estimate, rtt)
+        }
     }
 
     private func streamEnded(_ reason: String) {
         guard !ended else { return }
         ended = true
+        setControl(false)
         timer?.invalidate(); timer = nil
+        displayLink?.invalidate(); displayLink = nil
+        latestFrame.withLock { $0 = nil }
         banner.stringValue = "  Disconnected  "
         banner.isHidden = false
         Task { [weak self] in
@@ -140,7 +211,10 @@ import os
     func windowWillClose(_ notification: Notification) {
         guard !windowClosed else { return }
         windowClosed = true
+        setControl(false)
         timer?.invalidate(); timer = nil
+        displayLink?.invalidate(); displayLink = nil
+        latestFrame.withLock { $0 = nil }
         if !ended { ended = true; session.stop() } // the person closed it: tell the device
         session.onFrame = nil
         onClosed()

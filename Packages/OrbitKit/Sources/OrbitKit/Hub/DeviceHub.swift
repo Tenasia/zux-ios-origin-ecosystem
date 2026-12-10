@@ -37,6 +37,8 @@ public final class DeviceHub {
     public let tx: AudioSender
     /// `hello` caps of each online device.
     public private(set) var capabilities: [String: [String]] = [:]
+    public private(set) var deskSessions: [String: String] = [:]
+    public var onDeskSessionEnded: ((String) -> Void)?
     private let sender: FileSender
     private var session = PairingSession()
     private var pairingGeneration = 0
@@ -275,10 +277,19 @@ public final class DeviceHub {
         return await sender.drop(urls: urls, text: text, url: url, to: id, via: conn, progress: progress)
     }
 
+    public func sendDeskInput(_ input: ScreenInput, to id: String, sid: String) {
+        guard deskSessions[id] == sid else { return }
+        connections[id]?.send(.screenInput(sid: sid, input: input))
+    }
+
+    private func endDeskSession(_ id: String) {
+        if deskSessions.removeValue(forKey: id) != nil { onDeskSessionEnded?(id) }
+    }
+
     // MARK: Connections
 
     private func accept(_ nw: NWConnection) {
-        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file", "screen_rx", "screen_tx", "screen_control_rx"]))
+        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file", "screen_rx", "screen_tx", "screen_control_rx", "desk_control"]))
         conn.start()
         Task { await run(conn) }
     }
@@ -347,6 +358,13 @@ public final class DeviceHub {
                     if route.receiver { audio.handle(m, peerID: id, peerHost: conn.remoteHost, owner: conn) { conn.send($0) } }
                     if route.sender { tx.handle(m, peerID: id) }
                 }
+            case .message(.deskShare(let sid, let enabled)):
+                guard let id = state.authenticatedID, connections[id] === conn,
+                      state.caps.contains("desk_control"), UUID(uuidString: sid) != nil else { break }
+                if enabled {
+                    if let old = deskSessions[id], old != sid { endDeskSession(id) }
+                    deskSessions[id] = sid
+                } else if deskSessions[id] == sid { endDeskSession(id) }
             case .message(let m) where m.isScreenMessage:
                 if let id = state.authenticatedID {
                     screen.handle(m, peerID: id, owner: conn) { conn.send($0) }
@@ -360,6 +378,7 @@ public final class DeviceHub {
                 if let id = state.authenticatedID, connections[id] === conn {
                     connections[id] = nil
                     online.remove(id)
+                    endDeskSession(id)
                     capabilities[id] = nil
                     log.notice("offline \(id, privacy: .public): \(reason, privacy: .public)")
                 }
@@ -376,7 +395,7 @@ public final class DeviceHub {
     }
 
     private func markOnline(_ id: String, _ conn: PeerConnection, caps: [String]) {
-        if let old = connections[id], old !== conn { old.cancel() }
+        if let old = connections[id], old !== conn { endDeskSession(id); old.cancel() }
         connections[id] = conn
         capabilities[id] = caps
         online.insert(id)

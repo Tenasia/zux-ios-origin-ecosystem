@@ -223,3 +223,22 @@ Input actions are `tap`, `hold`, `swipe`, `back`, `home`, `recents`, `text` and
 `endY`. Coordinates are integers from 0 to 10000, measured from the upper-left
 corner of the shared display. A text action carries up to 1024 UTF-8 bytes in
 `text`.
+
+A viewer may also send `screen_clock {sid, sent_us}` during an active stream.
+Android replies with the same `sent_us` and its current monotonic `phone_us`.
+Orbit compares the frame PTS against the lowest-round-trip recent sample for
+a capture-to-decode estimate. Display presentation and scanout are outside
+this estimate. Older peers ignore this message.
+
+### Optional keyboard and mouse sharing
+
+Both devices advertise `desk_control`. After local approval, Android sends
+`desk_share {sid, enabled: true}` for a new UUID on the chosen Mac's authenticated
+connection. The Mac can send `screen_input {sid, input}` for that session without
+starting a video stream. Android accepts the events only from the same
+connection. It revokes approval when the display turns off or the connection ends.
+
+In this session, `move` updates the tablet cursor using normalized display
+coordinates. `leave` hides that cursor and keeps the session available for the
+next handoff. Android sends `desk_share {sid, enabled: false}` to revoke the
+session. Existing mirror-control sessions retain their own session IDs.

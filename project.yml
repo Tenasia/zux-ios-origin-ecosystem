@@ -38,6 +38,7 @@ targets:
         LSUIElement: true
         LSMinimumSystemVersion: "$(MACOSX_DEPLOYMENT_TARGET)"
         NSLocalNetworkUsageDescription: Orbit discovers and talks to your other devices on the local network.
+        NSBluetoothAlwaysUsageDescription: Orbit uses Bluetooth to find nearby devices during pairing.
         NSBonjourServices: [_orbit._tcp]
         NSAudioCaptureUsageDescription: Orbit sends your Mac's audio to your other devices when you turn that on.
         NSServices:
@@ -46,6 +47,8 @@ targets:
             NSMessage: sendWithOrbit
             NSPortName: Orbit
             NSSendFileTypes: [public.item]
+            NSRequiredContext:
+              NSApplicationIdentifier: com.apple.finder
         SUFeedURL: https://tenasia.github.io/zux-ios-origin-ecosystem/appcast.xml
         SUPublicEDKey: 4wXTA93yWPeNcuhx5aaY7FJU2g9lCnkBQ26XeFfriu8=
         SUEnableAutomaticChecks: true
@@ -54,3 +57,4 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.tenasia.orbit
         CODE_SIGN_IDENTITY: "-"
         GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

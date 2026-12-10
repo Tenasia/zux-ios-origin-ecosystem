@@ -8,6 +8,9 @@ public struct ScreenStats: Sendable, Equatable {
     public var received = 0, decoded = 0, dropped = 0, keyframeRequests = 0, errors = 0
     /// Network queue to decoded buffer for the latest frame, ms.
     public var lastDecodeMs = 0.0
+    /// An estimate from Android's capture clock through decode, excluding display scanout.
+    public var captureToDecodeMs: Double?
+    public var clockRTTMs: Double?
     public var decodedWidth = 0, decodedHeight = 0
 }
 
@@ -30,6 +33,8 @@ public final class ScreenSession: @unchecked Sendable { // mutable state behind 
         var ended = false
         var canControl = false
         var queueDropped = 0
+        var clock = ScreenClockEstimate()
+        var awaitingClockUs: Int64?
     }
     let lock = OSAllocatedUnfairLock(initialState: State())
     let advertiser: Advertiser
@@ -50,6 +55,16 @@ public final class ScreenSession: @unchecked Sendable { // mutable state behind 
         set { lock.withLock { $0.onEnd = newValue } }
     }
     public var stats: ScreenStats { lock.withLock { $0.stats } }
+
+    func measureClock() {
+        let sent = ScreenClockEstimate.nowUs()
+        let active = lock.withLock { state in
+            guard !state.ended else { return false }
+            state.awaitingClockUs = sent
+            return true
+        }
+        if active { send(.screenClock(sid: sid, sentUs: sent, phoneUs: nil)) }
+    }
 
     public var canControl: Bool { lock.withLock { $0.canControl && !$0.ended } }
 
@@ -125,6 +140,20 @@ public final class ScreenReceiver {
             let offer = Offer(sid: sid, owner: ownerID)
             pending[peerID] = offer
             Task { await accept(offer, peer: peer, pinned: pinned, codec: codec, w: w, h: h, fps: fps, send: send) }
+        case let .screenClock(sid, sent, phone?):
+            guard let session = sessions[peerID], session.sid == sid, session.connectionOwner == ownerID else { return }
+            session.lock.withLock { state in
+                guard state.awaitingClockUs == sent else { return }
+                state.awaitingClockUs = nil
+                let received = ScreenClockEstimate.nowUs()
+                state.clock.observe(sent: sent, phone: phone, received: received)
+                #if DEBUG
+                if CommandLine.arguments.contains("--mirror-benchmark") {
+                    Logger(subsystem: "com.tenasia.orbit", category: "mirror-benchmark")
+                        .notice("clock \(sent, privacy: .public) \(phone, privacy: .public) \(received, privacy: .public)")
+                }
+                #endif
+            }
         case let .screenControl(sid, enabled):
             if let session = sessions[peerID], session.sid == sid, session.connectionOwner == ownerID {
                 session.lock.withLock { $0.canControl = enabled }
@@ -205,12 +234,25 @@ public final class ScreenReceiver {
         let stream = ByteStream(nw)
         do { try await stream.start() } catch { return "stream did not start: \(error)" }
 
+        let clockUpdates = Task.detached {
+            var count = 0
+            while !Task.isCancelled {
+                s.measureClock()
+                count += 1
+                do { try await Task.sleep(for: count < 5 ? .milliseconds(200) : .seconds(4)) }
+                catch { return }
+            }
+        }
+        defer { clockUpdates.cancel() }
         let sid = s.sid
         let decoder = ScreenDecoder(codec: s.codec, onFrame: { f in
             let sink = s.lock.withLock { st -> (@Sendable (DecodedFrame) -> Void)? in
                 guard !st.ended else { return nil }
                 st.stats.decoded += 1
                 st.stats.lastDecodeMs = f.decodeMs
+                let clock = st.clock.estimate(ptsUs: f.ptsUs, decodedAt: ScreenClockEstimate.nowUs())
+                st.stats.captureToDecodeMs = clock?.ageMs
+                st.stats.clockRTTMs = clock?.rttMs
                 st.stats.decodedWidth = CVPixelBufferGetWidth(f.pixelBuffer)
                 st.stats.decodedHeight = CVPixelBufferGetHeight(f.pixelBuffer)
                 return st.onFrame
@@ -222,18 +264,19 @@ public final class ScreenReceiver {
         })
         let (wake, wakeCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let consumer = Task.detached {
+            defer { decoder.invalidate() }
             for await _ in wake {
                 while let item = s.pop() { decoder.decode(item.frame, queuedAt: item.at) }
                 let c = decoder.counters
                 s.lock.withLock { $0.stats.errors = c.errors; $0.stats.dropped = $0.queueDropped + c.dropped }
             }
         }
-        defer { wakeCont.finish(); consumer.cancel(); decoder.invalidate(); nw.cancel() }
+        defer { wakeCont.finish(); consumer.cancel(); nw.cancel() }
 
         var parser = ScreenFrameParser()
         do {
             while true {
-                for f in try parser.append(try await stream.readSome()) {
+                for f in try parser.append(try await stream.readSome(max: 64 * 1024)) {
                     if s.push(f) { decoder.needKeyframe("input queue overflow") }
                     wakeCont.yield()
                 }

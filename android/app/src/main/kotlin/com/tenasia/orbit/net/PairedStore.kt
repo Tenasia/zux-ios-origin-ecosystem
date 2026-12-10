@@ -7,7 +7,10 @@ import java.io.File
 
 /** A paired Mac. `fingerprint` is the full certificate SHA-256, lowercase hex (the TLS pin). */
 @Serializable
-data class PairedMac(val id: String, val name: String, val fingerprint: String)
+data class PairedMac(val id: String, val name: String, val fingerprint: String, val endpoint: PairedEndpoint? = null)
+
+@Serializable
+data class PairedEndpoint(val host: String, val port: Int)
 
 /** Paired Macs as JSON in app-private storage. Every read goes to the file, so edits (run-as, debug tamper) take effect at once. */
 class PairedStore(private val file: File) {

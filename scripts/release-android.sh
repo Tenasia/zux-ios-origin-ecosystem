@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 
 VERSION="${1:?usage: scripts/release-android.sh <version>}"
 TAG="android-v$VERSION"
-CODE="$(git rev-list --count HEAD)"
+CODE="$((1000 + $(git rev-list --count HEAD)))"
 REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 export ORBIT_KEYSTORE="${ORBIT_KEYSTORE:-$HOME/.orbit-signing/orbit-android.jks}"
 export ORBIT_KEY_ALIAS="${ORBIT_KEY_ALIAS:-orbit}"
@@ -32,7 +32,7 @@ fi
 
 echo "==> Orbit Android $VERSION (versionCode $CODE)"
 rm -rf android/dist.noindex && mkdir -p android/dist.noindex
-(cd android && ./gradlew --no-daemon -q :app:assembleRelease -PversionName="$VERSION")
+(cd android && ./gradlew --no-daemon -q :app:assembleRelease -PversionName="$VERSION" -PorbitReleaseCode="$CODE")
 APK="android/dist.noindex/Orbit-$VERSION.apk"
 cp android/app/build/outputs/apk/release/app-release.apk "$APK"
 

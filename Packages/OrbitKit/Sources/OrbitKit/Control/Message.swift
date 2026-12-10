@@ -44,7 +44,9 @@ public enum Message: Codable, Equatable, Sendable {
     case screenAccept(sid: String, port: Int)
     case screenStop(sid: String)
     case keyframeReq(sid: String)
+    case screenClock(sid: String, sentUs: Int64, phoneUs: Int64?)
     case screenControl(sid: String, enabled: Bool)
+    case deskShare(sid: String, enabled: Bool)
     case screenInput(sid: String, input: ScreenInput)
     case unpair
     case error(code: String, msg: String)
@@ -53,7 +55,7 @@ public enum Message: Codable, Equatable, Sendable {
     private enum K: String, CodingKey {
         case t, id, name, kind, v, caps, mac, ts, sid, rate, ch, fmt, frame_ms, udp_port, key, salt
         case fid, size, sha256, port, reason, ok, codec, w, h, fps, code, msg
-        case did, items, text, url, results, enabled, input
+        case did, items, text, url, results, enabled, input, sent_us, phone_us
     }
 
     public init(from decoder: Decoder) throws {
@@ -87,7 +89,9 @@ public enum Message: Codable, Equatable, Sendable {
         case "screen_accept": self = .screenAccept(sid: try c.decode(String.self, forKey: .sid), port: try c.decode(Int.self, forKey: .port))
         case "screen_stop": self = .screenStop(sid: try c.decode(String.self, forKey: .sid))
         case "keyframe_req": self = .keyframeReq(sid: try c.decode(String.self, forKey: .sid))
+        case "screen_clock": self = .screenClock(sid: try c.decode(String.self, forKey: .sid), sentUs: try c.decode(Int64.self, forKey: .sent_us), phoneUs: try c.decodeIfPresent(Int64.self, forKey: .phone_us))
         case "screen_control": self = .screenControl(sid: try c.decode(String.self, forKey: .sid), enabled: try c.decode(Bool.self, forKey: .enabled))
+        case "desk_share": self = .deskShare(sid: try c.decode(String.self, forKey: .sid), enabled: try c.decode(Bool.self, forKey: .enabled))
         case "screen_input": self = .screenInput(sid: try c.decode(String.self, forKey: .sid), input: try c.decode(ScreenInput.self, forKey: .input))
         case "unpair": self = .unpair
         case "error": self = .error(code: try c.decode(String.self, forKey: .code), msg: try c.decode(String.self, forKey: .msg))
@@ -129,8 +133,13 @@ public enum Message: Codable, Equatable, Sendable {
         case let .screenAccept(sid, port): try c.encode("screen_accept", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(port, forKey: .port)
         case let .screenStop(sid): try c.encode("screen_stop", forKey: .t); try c.encode(sid, forKey: .sid)
         case let .keyframeReq(sid): try c.encode("keyframe_req", forKey: .t); try c.encode(sid, forKey: .sid)
+        case let .screenClock(sid, sentUs, phoneUs):
+            try c.encode("screen_clock", forKey: .t); try c.encode(sid, forKey: .sid)
+            try c.encode(sentUs, forKey: .sent_us); try c.encodeIfPresent(phoneUs, forKey: .phone_us)
         case let .screenControl(sid, enabled):
             try c.encode("screen_control", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(enabled, forKey: .enabled)
+        case let .deskShare(sid, enabled):
+            try c.encode("desk_share", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(enabled, forKey: .enabled)
         case let .screenInput(sid, input):
             try c.encode("screen_input", forKey: .t); try c.encode(sid, forKey: .sid); try c.encode(input, forKey: .input)
         case .unpair: try c.encode("unpair", forKey: .t)
@@ -149,7 +158,7 @@ public enum Message: Codable, Equatable, Sendable {
 
     public var isScreenMessage: Bool {
         switch self {
-        case .screenOffer, .screenAccept, .screenStop, .keyframeReq, .screenControl, .screenInput: true
+        case .screenOffer, .screenAccept, .screenStop, .keyframeReq, .screenControl, .screenInput, .screenClock: true
         default: false
         }
     }

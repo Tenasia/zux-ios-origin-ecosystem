@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Direct Share: the dynamic shortcuts for online Macs carry this category (Transfers.publishShortcuts). -->
+    <share-target android:targetClass="com.tenasia.orbit.ui.ShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="com.tenasia.orbit.category.DROP_MAC" />
+    </share-target>
+</shortcuts>

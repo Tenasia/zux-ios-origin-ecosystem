@@ -1,42 +1,155 @@
-name: Release
-# Same steps as a local release: everything lives in scripts/release.sh.
-# If the release was already published locally, the script exits early with success.
+name: Orbit release
+
 on:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+concurrency:
+  group: orbit-production-release
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
+
 jobs:
-  release:
-    runs-on: macos-15
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      build: ${{ steps.release.outputs.build }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # build number = commit count, must match local releases
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "build=$((1000 + $(git rev-list --count HEAD)))" >> "$GITHUB_OUTPUT"
 
-      - name: Import certificate into temporary keychain
+  mac:
+    needs: validate
+    runs-on: macos-26
+    environment: orbit-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: brew install xcodegen
+      - run: swift test --package-path Packages/OrbitKit
+      - name: Build and sign Mac release
         env:
+          GH_TOKEN: ${{ github.token }}
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
+          : "${MACOS_CERT_P12_BASE64:?}" "${MACOS_CERT_PASSWORD:?}" "${SPARKLE_ED_PRIVATE_KEY:?}"
           KC="$RUNNER_TEMP/orbit.keychain-db"
           KC_PASS="$(uuidgen)"
-          echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/orbit.p12"
+          cert="$RUNNER_TEMP/orbit.p12"
+          trap 'rm -f "$cert"; security delete-keychain "$KC" || true' EXIT
+          printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$cert"
           security create-keychain -p "$KC_PASS" "$KC"
           security set-keychain-settings -lut 21600 "$KC"
           security unlock-keychain -p "$KC_PASS" "$KC"
-          security import "$RUNNER_TEMP/orbit.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security import "$cert" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KC"
           security list-keychains -d user -s "$KC" login.keychain-db
-          rm "$RUNNER_TEMP/orbit.p12"
+          DRY_RUN=1 scripts/release.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbit-mac
+          path: |
+            dist.noindex/Orbit-*.dmg
+            dist.noindex/Orbit-*.zip
+            dist.noindex/sparkle-signature.txt
+          if-no-files-found: error
 
-      - run: brew install xcodegen
-
-      - name: Release
+  android:
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: orbit-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - run: ./gradlew :app:testDebugUnitTest :protocol:test
+        working-directory: android
+      - name: Build and sign Android release
         env:
           GH_TOKEN: ${{ github.token }}
-          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          ORBIT_KEYSTORE_BASE64: ${{ secrets.ORBIT_KEYSTORE_BASE64 }}
+          ORBIT_KEYSTORE_PASSWORD: ${{ secrets.ORBIT_KEYSTORE_PASSWORD }}
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          scripts/release.sh "${GITHUB_REF_NAME#v}"
+          : "${ORBIT_KEYSTORE_BASE64:?}" "${ORBIT_KEYSTORE_PASSWORD:?}"
+          export ORBIT_KEYSTORE="$RUNNER_TEMP/orbit-android.jks"
+          trap 'rm -f "$ORBIT_KEYSTORE"' EXIT
+          umask 077
+          printf '%s' "$ORBIT_KEYSTORE_BASE64" | base64 --decode > "$ORBIT_KEYSTORE"
+          DRY_RUN=1 scripts/release-android.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orbit-android
+          path: android/dist.noindex/Orbit-*.apk
+          if-no-files-found: error
+
+  publish:
+    needs: [validate, mac, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: orbit-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish release and prepare the update feeds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          BUILD: ${{ needs.validate.outputs.build }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin gh-pages
+          git worktree add --detach "$RUNNER_TEMP/feeds" FETCH_HEAD
+          python3 scripts/publish-release.py "$VERSION" "$BUILD" release-assets "$RUNNER_TEMP/feeds"
+          git -C "$RUNNER_TEMP/feeds" add android.json appcast.xml
+          if ! git -C "$RUNNER_TEMP/feeds" diff --cached --quiet; then
+            git -C "$RUNNER_TEMP/feeds" commit -m "Publish update feeds for $VERSION"
+            git -C "$RUNNER_TEMP/feeds" push origin HEAD:gh-pages
+          fi
+          # Copy only published site files, without the worktree's Git metadata.
+          mkdir "$RUNNER_TEMP/site"
+          git -C "$RUNNER_TEMP/feeds" archive HEAD | tar -x -C "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/site
+
+  pages:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

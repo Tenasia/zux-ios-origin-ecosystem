@@ -15,16 +15,18 @@ open class ScreenPreviewView: NSView, @unchecked Sendable {
     }
     public required init?(coder: NSCoder) { nil }
 
-    nonisolated public func present(_ pixelBuffer: CVPixelBuffer) {
+    @discardableResult
+    nonisolated public func present(_ pixelBuffer: CVPixelBuffer) -> Bool {
         if renderer.status == .failed { renderer.flush() }
-        guard renderer.isReadyForMoreMediaData else { return }
+        guard renderer.isReadyForMoreMediaData else { return false }
         var format: CMVideoFormatDescription?
-        guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixelBuffer, formatDescriptionOut: &format) == noErr, let format else { return }
+        guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixelBuffer, formatDescriptionOut: &format) == noErr, let format else { return false }
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
         guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixelBuffer, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sample,
-              let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] else { return }
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] else { return false }
         attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true // no timebase: show each frame as soon as it is decoded
         renderer.enqueue(sample)
+        return true
     }
 }

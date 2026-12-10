@@ -11,7 +11,7 @@ public struct DecodedFrame: @unchecked Sendable { // CVPixelBuffer is immutable 
     public let decodeMs: Double
 }
 
-/// H.264 or HEVC `ScreenFrame`s to BGRA pixel buffers with a hardware `VTDecompressionSession`.
+/// H.264 or HEVC `ScreenFrame`s to native bi-planar video buffers with a hardware `VTDecompressionSession`.
 /// After any error, and until a keyframe decodes, frames are dropped and `onNeedKeyframe` fires once (again after 1 s if still waiting),
 /// so the caller can send `keyframe_req`. Output of frames submitted before the error is discarded.
 public final class ScreenDecoder: @unchecked Sendable { // all state behind `lock`; VT callbacks come from its own threads
@@ -82,7 +82,7 @@ public final class ScreenDecoder: @unchecked Sendable { // all state behind `loc
                 if s.session == nil { // new or changed parameter sets
                     var out: VTDecompressionSession?
                     let spec = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: true] as CFDictionary
-                    let attrs = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary
+                    let attrs = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange] as CFDictionary
                     let st = VTDecompressionSessionCreate(allocator: nil, formatDescription: format, decoderSpecification: spec,
                                                           imageBufferAttributes: attrs, outputCallback: nil, decompressionSessionOut: &out)
                     guard st == noErr, let out else { s.errors += 1; s.awaitingKey = true; return .drop(request(&s) ? "decoder create failed (\(st))" : nil) }
@@ -114,8 +114,9 @@ public final class ScreenDecoder: @unchecked Sendable { // all state behind `loc
         }
         guard ok, let sample else { return fail("cannot wrap the frame", generation) }
 
+        // The receiver already owns a bounded queue on a background worker. Do not queue a second copy inside VideoToolbox.
         let sink = onFrame
-        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression, ._1xRealTimePlayback], infoFlagsOut: nil) { [weak self] st, _, image, pts, _ in
+        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { [weak self] st, _, image, pts, _ in
             guard let self else { return }
             guard st == noErr, let image else { return self.fail("decode error \(st)", generation) }
             guard self.lock.withLock({ $0.generation == generation }) else { return } // stale: submitted before an error

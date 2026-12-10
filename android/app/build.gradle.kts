@@ -17,7 +17,7 @@ android {
         applicationId = "com.tenasia.orbit"
         minSdk = 29
         targetSdk = 36
-        versionCode = commitCount
+        versionCode = (findProperty("orbitReleaseCode") as String?)?.toInt() ?: commitCount
         versionName = (findProperty("versionName") as String?) ?: "0.0.0-dev"
     }
     // Release signing comes from env (scripts/release-android.sh); absent = unsigned release.
@@ -48,6 +48,7 @@ dependencies {
     implementation(libs.camerax.lifecycle)
     implementation(libs.camerax.view)
     implementation(libs.zxing.core)
+    implementation(libs.haze)
     testImplementation(libs.coroutines.test)
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test.junit)

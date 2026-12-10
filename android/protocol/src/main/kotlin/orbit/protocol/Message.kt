@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
@@ -47,6 +48,13 @@ sealed class Message {
     data class ScreenAccept(val sid: String, val port: Int) : Message()
     data class ScreenStop(val sid: String) : Message()
     data class KeyframeReq(val sid: String) : Message()
+    data class ScreenClock(val sid: String, val sentUs: Long, val phoneUs: Long? = null) : Message()
+    data class ScreenControl(val sid: String, val enabled: Boolean) : Message()
+    data class DeskShare(val sid: String, val enabled: Boolean) : Message()
+    data class ScreenInput(
+        val sid: String, val action: String, val x: Int? = null, val y: Int? = null,
+        val endX: Int? = null, val endY: Int? = null, val text: String? = null,
+    ) : Message()
     data object Unpair : Message()
     data class Error(val code: String, val msg: String) : Message()
     data object Unknown : Message()
@@ -77,6 +85,21 @@ sealed class Message {
             is ScreenAccept -> { put("t", "screen_accept"); put("sid", sid); put("port", port) }
             is ScreenStop -> { put("t", "screen_stop"); put("sid", sid) }
             is KeyframeReq -> { put("t", "keyframe_req"); put("sid", sid) }
+            is ScreenClock -> {
+                put("t", "screen_clock"); put("sid", sid); put("sent_us", sentUs)
+                phoneUs?.let { put("phone_us", it) }
+            }
+            is ScreenControl -> { put("t", "screen_control"); put("sid", sid); put("enabled", enabled) }
+            is DeskShare -> { put("t", "desk_share"); put("sid", sid); put("enabled", enabled) }
+            is ScreenInput -> {
+                put("t", "screen_input"); put("sid", sid)
+                put("input", buildJsonObject {
+                    put("action", action)
+                    x?.let { put("x", it) }; y?.let { put("y", it) }
+                    endX?.let { put("endX", it) }; endY?.let { put("endY", it) }
+                    text?.let { put("text", it) }
+                })
+            }
             Unpair -> put("t", "unpair")
             is Error -> { put("t", "error"); put("code", code); put("msg", msg) }
             Unknown -> put("t", "unknown")
@@ -126,6 +149,15 @@ sealed class Message {
                 "screen_accept" -> ScreenAccept(s("sid"), i("port"))
                 "screen_stop" -> ScreenStop(s("sid"))
                 "keyframe_req" -> KeyframeReq(s("sid"))
+                "screen_clock" -> ScreenClock(s("sid"), o.getValue("sent_us").jsonPrimitive.long, o["phone_us"]?.jsonPrimitive?.long)
+                "screen_control" -> ScreenControl(s("sid"), o.getValue("enabled").jsonPrimitive.boolean)
+                "desk_share" -> DeskShare(s("sid"), o.getValue("enabled").jsonPrimitive.boolean)
+                "screen_input" -> {
+                    val input = o.getValue("input").jsonObject
+                    fun coord(key: String) = input[key]?.jsonPrimitive?.int
+                    ScreenInput(s("sid"), input.getValue("action").jsonPrimitive.content,
+                        coord("x"), coord("y"), coord("endX"), coord("endY"), input["text"]?.jsonPrimitive?.contentOrNull)
+                }
                 "unpair" -> Unpair
                 "error" -> Error(s("code"), s("msg"))
                 else -> Unknown

@@ -15,76 +15,214 @@ extension DeviceKind {
 
 struct DeviceListView: View {
     let model: AppModel
+    let showSettings: () -> Void
     let checkForUpdates: () -> Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var zoneTargeted = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image("OrbitMark")
+                    .resizable().scaledToFit()
+                    .frame(width: 23, height: 23)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                Text("Orbit")
+                    .font(.system(size: 23, weight: .semibold))
+                    .tracking(-0.7)
+                    .accessibilityAddTraits(.isHeader)
+            }
+
             if model.pairingCode != nil {
                 PairingView(model: model)
             } else {
-                list
+                Button { model.pickAndSend() } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "paperplane")
+                            .offset(x: 0.75, y: -0.5)
+                            .accessibilityHidden(true)
+                        Text("Send Files…")
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(maxWidth: .infinity, minHeight: 22)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(model.onlineDevices.isEmpty)
+
+                ScrollView { content }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: 320)
             }
-            Divider()
-            Button("Send File…") { model.pickAndSend() }.buttonStyle(.plain)
-            Toggle("Keep mirror on top", isOn: Binding(get: { model.mirrorPinned }, set: { model.setMirrorPinned($0) }))
-                .toggleStyle(.checkbox)
-            SettingsLink { Text("Settings…") }.buttonStyle(.plain)
-            Button("Check for Updates…", action: checkForUpdates).buttonStyle(.plain)
-            Button("Quit Orbit") { NSApplication.shared.terminate(nil) }.buttonStyle(.plain)
+
+            footer
         }
-        .padding(12)
-        .frame(width: 300)
+        .padding(16)
+        .frame(width: 384)
     }
 
-    @ViewBuilder private var list: some View {
-        if let error = model.errorText {
-            Text(error).font(.caption).foregroundStyle(.red)
-        }
-        Text("Devices").font(.headline)
-        if model.paired.isEmpty {
-            Text("No paired devices").foregroundStyle(.secondary)
-        }
-        ForEach(model.paired) { device in
-            HStack {
-                Circle().fill(model.isOnline(device.id) ? Color.green : Color.gray.opacity(0.5)).frame(width: 8, height: 8)
-                Image(systemName: device.kind.symbol)
-                Text(device.name).lineLimit(1)
-                if model.isMirroring(device.id) {
-                    Button { model.showMirror(device.id) } label: {
-                        Image(systemName: "rectangle.on.rectangle").foregroundStyle(Color.accentColor)
-                    }
-                    .buttonStyle(.plain).help("Show this device’s mirror window")
+    private var footer: some View {
+        HStack(spacing: 12) {
+            if model.pairingCode == nil {
+                Button { model.beginPairing() } label: {
+                    Label("Pair a Device…", systemImage: "plus")
                 }
-                Spacer()
-                if model.isOnline(device.id) {
+            }
+            Spacer(minLength: 0)
+            Button(action: showSettings) {
+                Label("Settings", systemImage: "gearshape")
+            }
+            Menu {
+                Toggle("Keep mirror on top", isOn: Binding(
+                    get: { model.mirrorPinned }, set: { model.setMirrorPinned($0) }
+                ))
+                Button("Check for Updates…", action: checkForUpdates)
+                Divider()
+                Button("Quit Orbit") { NSApplication.shared.terminate(nil) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .accessibilityLabel("More options")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .font(.callout.weight(.medium))
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .background {
+            if reduceTransparency {
+                RoundedRectangle(cornerRadius: 18)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            } else if #available(macOS 26, *) {
+                Color.clear.glassEffect(.regular, in: .rect(cornerRadius: 18))
+            } else {
+                RoundedRectangle(cornerRadius: 18).fill(.regularMaterial)
+            }
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            dropZone
+            if let error = model.errorText {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            incomingOffers
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Devices").font(.headline).accessibilityAddTraits(.isHeader)
+                if model.paired.isEmpty {
+                    Text("No paired devices").foregroundStyle(.secondary)
+                }
+                ForEach(model.paired) { device in
+                    deviceRow(device)
+                }
+            }
+            transfers
+            if !model.nearby.isEmpty {
+                Text("Nearby").font(.headline)
+                ForEach(model.nearby) { peer in
+                    HStack {
+                        Image(systemName: peer.kind.symbol)
+                        Text(peer.name)
+                        Spacer()
+                        Button("Pair") { model.beginPairing(with: peer) }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func deviceRow(_ device: PairedDevice) -> some View {
+        let online = model.isOnline(device.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 9) {
+                Image(systemName: device.kind.symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+                    .background(.quaternary.opacity(0.55), in: .rect(cornerRadius: 10))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(device.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(online ? Color.green : Color.secondary)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(online ? "Online" : "Offline")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .help(device.name)
+                .layoutPriority(1)
+                Spacer(minLength: 6)
+                if online {
+                    Button("Send Files…") { model.pickAndSend(to: device) }
+                        .buttonStyle(.bordered)
+                        .font(.callout.weight(.medium))
+                        .fixedSize()
+                        .accessibilityHint("Choose files to send to \(device.name)")
+                }
+            }
+            if online {
+                HStack(spacing: 8) {
+                    if model.isMirroring(device.id) {
+                        Button { model.showMirror(device.id) } label: {
+                            Image(systemName: "rectangle.on.rectangle").foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show this device’s mirror window")
+                        .accessibilityLabel("Show mirror window")
+                    }
                     if model.supportsScreenRx(device.id) { screenControl(device) }
+                    if model.supportsDeskControl(device.id) { deskControl(device) }
                     AudioControls(model: model, device: device)
                 }
-            }
-            .contentShape(Rectangle())
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers in model.handleDrop(providers, on: device); return true }
-            .contextMenu {
-                Toggle("Accept screen from this device", isOn: Binding(get: { device.receiveScreen }, set: { model.setReceiveScreen(device, $0) }))
-                Toggle("Auto-accept from this device", isOn: Binding(get: { device.autoAccept }, set: { model.setAutoAccept(device, $0) }))
-                Button("Unpair") { model.unpair(device) }
+                .font(.callout.weight(.medium))
             }
         }
-        dropZone
-        transfers
-        Text("Nearby").font(.headline).padding(.top, 4)
-        if model.nearby.isEmpty {
-            Text("No new devices found").foregroundStyle(.secondary)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.38), in: .rect(cornerRadius: 20))
+        .contentShape(.rect(cornerRadius: 20))
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            guard online else { return false }
+            model.handleDrop(providers, on: device)
+            return true
         }
-        Button("Pair a Device…") { model.beginPairing() }
-        ForEach(model.nearby) { peer in
-            HStack {
-                Image(systemName: peer.kind.symbol)
-                Text(peer.name)
-                Spacer()
-                Button("Pair") { model.beginPairing(with: peer) }
+        .contextMenu {
+            Toggle("Accept screen from this device", isOn: Binding(get: { device.receiveScreen }, set: { model.setReceiveScreen(device, $0) }))
+            Toggle("Auto-accept from this device", isOn: Binding(get: { device.autoAccept }, set: { model.setAutoAccept(device, $0) }))
+            Button("Unpair") { model.unpair(device) }
+        }
+    }
+
+    private func deskControl(_ device: PairedDevice) -> some View {
+        Menu {
+            if model.desk.peer == device.id {
+                Button("Stop keyboard & mouse sharing") { model.desk.stop() }
+            } else if model.canShareDesk(device.id) {
+                Button("Tablet to the left") { model.shareDesk(with: device, edge: .left) }
+                Button("Tablet to the right") { model.shareDesk(with: device, edge: .right) }
+            } else {
+                Text("Allow this Mac’s keyboard & mouse in Orbit on the tablet.")
             }
+        } label: {
+            Image(systemName: model.desk.peer == device.id ? "keyboard.fill" : "keyboard")
+                .foregroundStyle(model.desk.peer == device.id ? Color.accentColor : Color.primary)
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Share keyboard & mouse across a screen edge. Escape returns to the Mac.")
+        .accessibilityLabel("Share keyboard and mouse")
     }
 
     @ViewBuilder private func screenControl(_ device: PairedDevice) -> some View {
@@ -112,20 +250,43 @@ struct DeviceListView: View {
         }
     }
 
+    @ViewBuilder private var incomingOffers: some View {
+        if !model.notifier.offers.isEmpty {
+            Text("Incoming").font(.headline)
+            ForEach(model.notifier.offers, id: \.id) { offer in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(offer.title) from \(offer.peerName)").lineLimit(2)
+                    HStack {
+                        Button("Accept") { model.notifier.resolve(offer.id, .accept) }
+                        Button("Decline") { model.notifier.resolve(offer.id, .decline) }
+                    }
+                }
+            }
+        }
+    }
+
     private var dropZone: some View {
         VStack(spacing: 6) {
-            if model.pendingURLs.isEmpty {
-                Text("Drop files here").foregroundStyle(.secondary)
-            } else {
-                Text("Send \(model.pendingURLs.count) file(s) to:").font(.caption)
-                ForEach(model.onlineDevices) { device in Button(device.name) { model.choose(device) } }
-                Button("Cancel") { model.cancelPending() }
-            }
+            Label(
+                model.onlineDevices.isEmpty
+                    ? "Open Orbit on your phone or tablet on the same Wi-Fi."
+                    : "Drop files here to choose a device",
+                systemImage: model.onlineDevices.isEmpty ? "wifi" : "tray.and.arrow.down"
+            )
+            .font(.callout.weight(.medium))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(.secondary)
             if let notice = model.notice ?? model.screenShareError { Text(notice).font(.caption).foregroundStyle(.orange) }
         }
-        .frame(maxWidth: .infinity, minHeight: 56)
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4]))
-            .foregroundStyle(zoneTargeted ? Color.accentColor : Color.secondary.opacity(0.5)))
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 54)
+        .background(zoneTargeted ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.035),
+                    in: .rect(cornerRadius: 20))
+        .contentShape(.rect(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20)
+            .strokeBorder(zoneTargeted ? Color.accentColor : Color.secondary.opacity(0.45),
+                          style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            .allowsHitTesting(false))
         .onDrop(of: [.fileURL], isTargeted: $zoneTargeted) { providers in model.handleDrop(providers, on: nil); return true }
     }
 
