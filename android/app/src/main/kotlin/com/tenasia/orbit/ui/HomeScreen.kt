@@ -191,7 +191,7 @@ fun HomeScreen(hub: Hub, transfers: Transfers, media: MediaStreams, desk: DeskCo
                             if (audio || mirror || control) {
                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = .65f))
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (audio) MacAction("Play audio", R.drawable.ic_orbit_audio, Modifier.weight(1f)) {
+                                    if (audio) MacAction("Send audio", R.drawable.ic_orbit_audio, Modifier.weight(1f)) {
                                         onCapture(CaptureMode.AUDIO, s.mac.id, false)
                                     }
                                     if (mirror) MacAction("Mirror", R.drawable.ic_orbit_display, Modifier.weight(1f)) {
@@ -208,8 +208,10 @@ fun HomeScreen(hub: Hub, transfers: Transfers, media: MediaStreams, desk: DeskCo
 
                 stream.capture?.let { mode ->
                     OrbitCard {
-                            OrbitSection(if (mode == CaptureMode.AUDIO) "Playing on ${stream.captureMac}" else "Mirroring to ${stream.captureMac}")
-                            OutlinedButton(onClick = { media.stopCapture() }) { Text("Stop sharing") }
+                        OrbitSection(if (mode == CaptureMode.AUDIO) "Sending audio to ${stream.captureMac}" else "Mirroring to ${stream.captureMac}")
+                        OutlinedButton(onClick = { media.stopCapture() }) {
+                            Text(if (mode == CaptureMode.AUDIO) "Stop sending audio" else "Stop sharing")
+                        }
                     }
                 }
                 stream.playingMac?.let { mac ->

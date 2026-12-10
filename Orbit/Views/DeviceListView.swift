@@ -183,9 +183,9 @@ struct DeviceListView: View {
                     }
                     if model.supportsScreenRx(device.id) { screenControl(device) }
                     if model.supportsDeskControl(device.id) { deskControl(device) }
-                    AudioControls(model: model, device: device)
                 }
                 .font(.callout.weight(.medium))
+                AudioControls(model: model, device: device)
             }
         }
         .padding(10)
@@ -317,37 +317,52 @@ struct DeviceListView: View {
 }
 
 
-/// Speaker toggle (receive this device's audio), volume and a level meter polled at about 15 Hz.
+/// Audio directions are independent. Incoming volume and level belong to the device-to-Mac stream.
 struct AudioControls: View {
     let model: AppModel
     let device: PairedDevice
 
     var body: some View {
-        HStack(spacing: 6) {
-            if model.supportsAudioRx(device.id) {
-                let on = model.isSendingMacAudio(device.id)
-                Button { model.setSendMacAudio(device, !on) } label: {
-                    Image(systemName: "airplayaudio").foregroundStyle(on ? Color.accentColor : Color.secondary)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                if model.supportsAudioRx(device.id) {
+                    Toggle(isOn: Binding(
+                        get: { model.isSendingMacAudio(device.id) },
+                        set: { model.setSendMacAudio(device, $0) }
+                    )) {
+                        Label("Send Mac Audio", systemImage: "speaker.wave.2")
+                    }
+                    .help("Play this Mac’s audio on \(device.name).")
                 }
-                .buttonStyle(.plain)
-                .help(on ? "Sending this Mac's audio to this device. Click to stop." : "Send this Mac's audio to this device.")
-            }
-            Button { model.setReceiveAudio(device, !device.receiveAudio) } label: {
-                Image(systemName: device.receiveAudio ? "speaker.wave.2.fill" : "speaker.slash")
-                    .foregroundStyle(device.receiveAudio ? Color.accentColor : Color.secondary)
-            }
-            .buttonStyle(.plain)
-            .help(device.receiveAudio ? "Playing this device's audio on this Mac. Click to turn off." : "Not playing this device's audio. Click to turn on.")
-            Slider(value: Binding(get: { device.volume }, set: { model.setVolume(device, $0) }), in: 0...1)
-                .frame(width: 70).controlSize(.mini).disabled(!device.receiveAudio)
-            TimelineView(.periodic(from: .now, by: 1.0 / 15)) { _ in
-                let level = min(1, Double(model.audioLevel(device.id)) * 3) // RMS of music sits well below full scale
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.secondary.opacity(0.25))
-                    Capsule().fill(level > 0.85 ? Color.orange : Color.green).frame(width: 30 * level)
+                Toggle(isOn: Binding(
+                    get: { device.receiveAudio },
+                    set: { model.setReceiveAudio(device, $0) }
+                )) {
+                    Label("Allow Device Audio", systemImage: "speaker")
                 }
-                .frame(width: 30, height: 5)
-                .opacity(model.isReceivingAudio(device.id) ? 1 : 0.3)
+                .help("Allow \(device.name) to send audio to this Mac.")
+            }
+            .toggleStyle(.button)
+            .controlSize(.small)
+            .font(.callout.weight(.medium))
+
+            HStack(spacing: 8) {
+                Text("Device volume").font(.caption).foregroundStyle(.secondary)
+                Slider(value: Binding(get: { device.volume }, set: { model.setVolume(device, $0) }), in: 0...1)
+                    .frame(width: 88)
+                    .controlSize(.small)
+                    .disabled(!device.receiveAudio)
+                    .accessibilityLabel("Volume from \(device.name)")
+                TimelineView(.periodic(from: .now, by: 1.0 / 15)) { _ in
+                    let level = min(1, Double(model.audioLevel(device.id)) * 3)
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.secondary.opacity(0.25))
+                        Capsule().fill(level > 0.85 ? Color.orange : Color.green).frame(width: 30 * level)
+                    }
+                    .frame(width: 30, height: 5)
+                    .opacity(model.isReceivingAudio(device.id) ? 1 : 0.3)
+                }
+                .accessibilityHidden(true)
             }
         }
     }
