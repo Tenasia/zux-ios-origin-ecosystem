@@ -22,7 +22,7 @@ TLS 1.3, TCP. Frame = 4‑byte big‑endian length (max 1 MiB, larger means clos
 
 | `t` | Direction | Fields | Purpose |
 |---|---|---|---|
-| `hello` | both | `id, name, kind, v, caps:[audio_tx,audio_rx,file,screen_tx,screen_rx]` | First frame after TLS |
+| `hello` | both | `id, name, kind, v, caps:[audio_tx,audio_rx,file,screen_tx,screen_rx], model?` | First frame after TLS. The Mac can include its hardware model identifier for the companion UI. |
 | `pair_proof` | both | `mac` (hex) | Pairing only |
 | `ping` / `pong` | both | `ts` | Every 5 s. 3 missed means disconnected |
 | `audio_offer` | sender→receiver | `sid, rate:48000, ch:2, fmt:"s16le", frame_ms:10` | Wants to stream audio. Either side can be the sender (see §3.0 below) |

@@ -57,8 +57,8 @@ func helloMessage(_ name: String) -> Message { .hello(id: name, name: name, kind
         defer { client.cancel(); server.cancel(); adv.stop() }
         let sh = await waitForEvent(server, where: isHello), ch = await waitForEvent(client, where: isHello)
         #expect(sh != nil && ch != nil)
-        if case .message(.hello(let id, _, _, _, _))? = sh { #expect(id == "client") }
-        if case .message(.hello(let id, _, _, _, _))? = ch { #expect(id == "server") }
+        if case .message(.hello(let id, _, _, _, _, _))? = sh { #expect(id == "client") }
+        if case .message(.hello(let id, _, _, _, _, _))? = ch { #expect(id == "server") }
     }
 
     @Test func clientRejectsWrongServerFingerprint() async throws {

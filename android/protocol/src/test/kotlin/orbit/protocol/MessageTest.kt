@@ -8,6 +8,7 @@ import kotlin.test.assertFailsWith
 class MessageTest {
     private val all: List<Message> = listOf(
         Message.Hello("id-1", "Mac", DeviceKind.MAC, 1, listOf("audio_rx", "file")),
+        Message.Hello("id-2", "MacBook Air", DeviceKind.MAC, 1, listOf("audio_rx"), "Mac16,13"),
         Message.PairProof("abcd"), Message.Ping(1), Message.Pong(2),
         Message.AudioOffer("s", 48000, 2, "s16le", 10),
         Message.AudioAccept("s", 5000, "a2V5", "c2FsdA=="), Message.AudioStop("s"),

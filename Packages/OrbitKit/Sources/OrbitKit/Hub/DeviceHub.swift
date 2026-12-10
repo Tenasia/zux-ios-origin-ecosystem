@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import Observation
@@ -26,6 +27,13 @@ public final class DeviceHub {
 
     public let deviceID: String
     private let deviceName: String
+    private let hardwareModel: String? = {
+        var size = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 1 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &bytes, &size, nil, 0) == 0 else { return nil }
+        return String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+    }()
     private let identity: Identity
     private let store: PairedStore
     public let receiver: FileReceiver
@@ -289,7 +297,11 @@ public final class DeviceHub {
     // MARK: Connections
 
     private func accept(_ nw: NWConnection) {
-        let conn = PeerConnection(connection: nw, hello: .hello(id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion, caps: ["audio_rx", "file", "screen_rx", "screen_tx", "screen_control_rx", "desk_control"]))
+        let conn = PeerConnection(connection: nw, hello: .hello(
+            id: deviceID, name: deviceName, kind: .mac, v: OrbitKit.protocolVersion,
+            caps: ["audio_rx", "file", "screen_rx", "screen_tx", "screen_control_rx", "desk_control"],
+            model: hardwareModel
+        ))
         conn.start()
         Task { await run(conn) }
     }
@@ -302,7 +314,7 @@ public final class DeviceHub {
         for await event in conn.events {
             switch event {
             case .ready(let fp): state.peerFP = fp
-            case .message(.hello(let id, let name, let kind, _, let caps)):
+            case .message(.hello(let id, let name, let kind, _, let caps, _)):
                 guard state.peer == nil else { break }
                 state.peer = (id, name, kind)
                 state.caps = caps

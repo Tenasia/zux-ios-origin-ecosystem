@@ -17,6 +17,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,21 +26,28 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import com.tenasia.orbit.media.CaptureMode
 import com.tenasia.orbit.net.Link
 import com.tenasia.orbit.service.OrbitService
@@ -171,6 +179,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             var screen by remember { mutableStateOf(if (prefs.getBoolean("onboarded", false)) Screen.Home else Screen.Setup) }
             var scanned by remember { mutableStateOf<String?>(null) }
+            var offerAudio by remember { mutableStateOf(prefs.getBoolean("offer_audio_on_connect", true)) }
+            var promptedMac by rememberSaveable { mutableStateOf<String?>(null) }
+            val status by hub.status.collectAsState()
+            val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+            val audioMac = status.values.singleOrNull()?.takeIf {
+                it.link == Link.Online && hub.connection(it.mac.id)?.capabilities?.contains("audio_rx") == true
+            }?.mac?.id
+            LaunchedEffect(screen, lifecycleState, offerAudio, audioMac) {
+                // Android can start playback capture only after the visible system consent flow.
+                if (offerAudio && screen == Screen.Home && lifecycleState == Lifecycle.State.RESUMED &&
+                    !showBenchmark && audioMac != null && promptedMac != audioMac) {
+                    promptedMac = audioMac
+                    startCapture(CaptureMode.AUDIO, audioMac, false)
+                }
+            }
             BackHandler(screen != Screen.Home) { screen = Screen.Home }
             OrbitTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -182,7 +205,11 @@ class MainActivity : ComponentActivity() {
                             }
                         } else when (screen) {
                             Screen.Home -> HomeScreen(
-                                hub, orbit.transfers, orbit.media, orbit.desk, ::startCapture,
+                                hub, orbit.transfers, orbit.media, orbit.desk,
+                                onCapture = { mode, mac, control ->
+                                    promptedMac = mac
+                                    startCapture(mode, mac, control)
+                                },
                                 onScan = { screen = Screen.Scan },
                                 onSetup = { screen = Screen.Setup },
                                 onSendFiles = { pickFiles.launch("*/*") },
@@ -191,6 +218,20 @@ class MainActivity : ComponentActivity() {
                                 prefs.edit().putBoolean("onboarded", true).apply()
                                 screen = Screen.Home
                             }) {
+                                OrbitCard {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            OrbitSection("Send audio on connect")
+                                            Text("Orbit asks to share device audio when your Mac is online.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Switch(checked = offerAudio, onCheckedChange = {
+                                            offerAudio = it
+                                            prefs.edit().putBoolean("offer_audio_on_connect", it).apply()
+                                        }, modifier = Modifier.semantics { contentDescription = "Send audio on connect" })
+                                    }
+                                }
                                 OrbitCard {
                                     OrbitSection("App updates")
                                     Text("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")

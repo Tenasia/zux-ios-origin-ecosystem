@@ -202,7 +202,7 @@ guard let mac = await findPeer(timeout: 10, where: { $0.kind == .mac && (wantedM
         case .ready(let fp):
             fpMac = fp
             conn.send(.pairProof(mac: PairingProof.mac(code: code, fpMac: fp, fpPeer: identity.fingerprint).hex))
-        case .message(.hello(let id, let n, let kind, _, _)): host = (id, n, kind)
+        case .message(.hello(let id, let n, let kind, _, _, _)): host = (id, n, kind)
         case .message(.pairProof(let proof)):
             guard let fpMac, let host, PairingProof.isValid(hex: proof, code: code, fpMac: fpMac, fpPeer: identity.fingerprint) else {
                 die("host proof invalid (possible man in the middle)")

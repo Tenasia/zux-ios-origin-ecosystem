@@ -29,7 +29,7 @@ data class DropResult(val fid: String, val ok: Boolean)
 
 /** Control-channel message (PROTOCOL.md §3). Unknown `t` values decode to [Unknown] and are ignored. */
 sealed class Message {
-    data class Hello(val id: String, val name: String, val kind: DeviceKind, val v: Int, val caps: List<String>) : Message()
+    data class Hello(val id: String, val name: String, val kind: DeviceKind, val v: Int, val caps: List<String>, val model: String? = null) : Message()
     data class PairProof(val mac: String) : Message()
     data class Ping(val ts: Long) : Message()
     data class Pong(val ts: Long) : Message()
@@ -62,7 +62,11 @@ sealed class Message {
     /** The JSON object, before serialization. [Unknown] encodes as `t:"unknown"` like the reference. */
     fun toJson(): JsonObject = buildJsonObject {
         when (this@Message) {
-            is Hello -> { put("t", "hello"); put("id", id); put("name", name); put("kind", kind.wire); put("v", v); put("caps", buildJsonArray { caps.forEach { add(JsonPrimitive(it)) } }) }
+            is Hello -> {
+                put("t", "hello"); put("id", id); put("name", name); put("kind", kind.wire); put("v", v)
+                put("caps", buildJsonArray { caps.forEach { add(JsonPrimitive(it)) } })
+                model?.let { put("model", it) }
+            }
             is PairProof -> { put("t", "pair_proof"); put("mac", mac) }
             is Ping -> { put("t", "ping"); put("ts", ts) }
             is Pong -> { put("t", "pong"); put("ts", ts) }
@@ -123,7 +127,7 @@ sealed class Message {
             val t = (o["t"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
             return when (t) {
                 "hello" -> Hello(s("id"), s("name"), DeviceKind.fromWire(s("kind")), i("v"),
-                    o["caps"]?.takeIf { it !is JsonNull }?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList())
+                    o["caps"]?.takeIf { it !is JsonNull }?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList(), optS("model"))
                 "pair_proof" -> PairProof(s("mac"))
                 "ping" -> Ping(l("ts"))
                 "pong" -> Pong(l("ts"))

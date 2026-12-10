@@ -5,6 +5,7 @@ import Foundation
 @Suite struct MessageTests {
     static let all: [Message] = [
         .hello(id: "id-1", name: "Mac", kind: .mac, v: 1, caps: ["audio_rx", "file"]),
+        .hello(id: "id-2", name: "MacBook Air", kind: .mac, v: 1, caps: ["audio_rx"], model: "Mac16,13"),
         .pairProof(mac: "abcd"), .ping(ts: 1), .pong(ts: 2),
         .audioOffer(sid: "s", rate: 48000, ch: 2, fmt: "s16le", frameMs: 10),
         .audioAccept(sid: "s", udpPort: 5000, key: "a2V5", salt: "c2FsdA=="), .audioStop(sid: "s"),

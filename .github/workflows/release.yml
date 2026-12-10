@@ -85,7 +85,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: ./gradlew :app:testDebugUnitTest :protocol:test
+          cache: gradle
+      - name: Test Android
+        run: |
+          if ! ./gradlew :app:testDebugUnitTest :protocol:test; then
+            ./gradlew --refresh-dependencies :app:testDebugUnitTest :protocol:test
+          fi
         working-directory: android
       - name: Build and sign Android release
         env:

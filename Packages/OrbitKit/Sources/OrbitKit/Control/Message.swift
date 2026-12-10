@@ -25,7 +25,7 @@ public struct DropResult: Codable, Equatable, Sendable {
 
 /// Control-channel message (PROTOCOL.md §3.3). Unknown `t` values decode to `.unknown` and are ignored.
 public enum Message: Codable, Equatable, Sendable {
-    case hello(id: String, name: String, kind: DeviceKind, v: Int, caps: [String])
+    case hello(id: String, name: String, kind: DeviceKind, v: Int, caps: [String], model: String? = nil)
     case pairProof(mac: String)
     case ping(ts: Int64)
     case pong(ts: Int64)
@@ -55,7 +55,7 @@ public enum Message: Codable, Equatable, Sendable {
     private enum K: String, CodingKey {
         case t, id, name, kind, v, caps, mac, ts, sid, rate, ch, fmt, frame_ms, udp_port, key, salt
         case fid, size, sha256, port, reason, ok, codec, w, h, fps, code, msg
-        case did, items, text, url, results, enabled, input, sent_us, phone_us
+        case did, items, text, url, results, enabled, input, sent_us, phone_us, model
     }
 
     public init(from decoder: Decoder) throws {
@@ -63,7 +63,8 @@ public enum Message: Codable, Equatable, Sendable {
         switch try c.decodeIfPresent(String.self, forKey: .t) ?? "" {
         case "hello": self = .hello(id: try c.decode(String.self, forKey: .id), name: try c.decode(String.self, forKey: .name),
                                     kind: try c.decode(DeviceKind.self, forKey: .kind), v: try c.decode(Int.self, forKey: .v),
-                                    caps: try c.decodeIfPresent([String].self, forKey: .caps) ?? [])
+                                    caps: try c.decodeIfPresent([String].self, forKey: .caps) ?? [],
+                                    model: try c.decodeIfPresent(String.self, forKey: .model))
         case "pair_proof": self = .pairProof(mac: try c.decode(String.self, forKey: .mac))
         case "ping": self = .ping(ts: try c.decode(Int64.self, forKey: .ts))
         case "pong": self = .pong(ts: try c.decode(Int64.self, forKey: .ts))
@@ -102,9 +103,10 @@ public enum Message: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: K.self)
         switch self {
-        case let .hello(id, name, kind, v, caps):
+        case let .hello(id, name, kind, v, caps, model):
             try c.encode("hello", forKey: .t); try c.encode(id, forKey: .id); try c.encode(name, forKey: .name)
             try c.encode(kind, forKey: .kind); try c.encode(v, forKey: .v); try c.encode(caps, forKey: .caps)
+            try c.encodeIfPresent(model, forKey: .model)
         case let .pairProof(mac): try c.encode("pair_proof", forKey: .t); try c.encode(mac, forKey: .mac)
         case let .ping(ts): try c.encode("ping", forKey: .t); try c.encode(ts, forKey: .ts)
         case let .pong(ts): try c.encode("pong", forKey: .t); try c.encode(ts, forKey: .ts)

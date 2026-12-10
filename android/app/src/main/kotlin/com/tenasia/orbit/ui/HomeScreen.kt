@@ -51,10 +51,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tenasia.orbit.R
@@ -102,8 +104,8 @@ fun HomeScreen(hub: Hub, transfers: Transfers, media: MediaStreams, desk: DeskCo
     val scope = rememberCoroutineScope()
 
     val colors = MaterialTheme.colorScheme
-    val onlineCount = status.values.count { it.link == Link.Online }
-    val macOnline = onlineCount > 0
+    val macOnline = status.values.any { it.link == Link.Online }
+    val pairingAvailable = status.values.none { it.link != Link.Stopped } && !hub.hasPairedMac()
     val haze = rememberHazeState()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -122,45 +124,29 @@ fun HomeScreen(hub: Hub, transfers: Transfers, media: MediaStreams, desk: DeskCo
                     ) {
                         Image(painterResource(R.drawable.ic_orbit_launcher_foreground), null, Modifier.size(45.dp))
                     }
-                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Box(Modifier.weight(1f).padding(start = 12.dp)) {
                         OrbitTitle("Orbit")
-                        val connection = when {
-                            onlineCount == 1 -> "1 Mac online"
-                            onlineCount > 1 -> "$onlineCount Macs online"
-                            status.isEmpty() -> "Ready to pair"
-                            else -> "No Macs online"
-                        }
-                        Text(connection, style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurfaceVariant)
                     }
                     SettingsButton(onSetup)
                 }
                 stream.error?.let { Text(it, color = colors.error) }
-                if (!macOnline) {
-                    OrbitCard {
-                            OrbitSection(if (status.isEmpty()) "Connect your first Mac" else "Your Macs are offline")
-                            Text("Open Orbit on your Mac and connect both devices to the same Wi-Fi.",
-                                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                    }
-                }
-
-                OrbitSection("Paired Macs")
-                if (status.isEmpty()) Text("No Macs paired yet.", color = colors.onSurfaceVariant)
                 for (s in status.values) {
                     OrbitCard {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(44.dp).background(colors.primaryContainer, RoundedCornerShape(12.dp)),
-                                contentAlignment = Alignment.Center) {
-                                Icon(painterResource(R.drawable.ic_orbit_display), null, tint = colors.onPrimaryContainer)
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(s.mac.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(s.mac.name, style = MaterialTheme.typography.headlineSmall.copy(letterSpacing = (-.6).sp),
+                                    fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(macModelName(s.mac.model), style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant)
                                 val online = s.link == Link.Online
                                 Text(label(s.link, s.detail), style = MaterialTheme.typography.labelMedium,
                                     color = if (online) colors.primary else colors.onSurfaceVariant)
                             }
-                            MacOptions(s.mac.name) { hub.unpair(s.mac.id) }
+                            Column(horizontalAlignment = Alignment.End) {
+                                MacOptions(s.mac.name) { hub.unpair(s.mac.id) }
+                                MacIllustration()
+                            }
                         }
                         if (s.link == Link.Online && android.os.Build.VERSION.SDK_INT >= 34 &&
                             hub.connection(s.mac.id)?.capabilities?.contains("desk_control") == true) {
@@ -188,12 +174,20 @@ fun HomeScreen(hub: Hub, transfers: Transfers, media: MediaStreams, desk: DeskCo
                             val audio = "audio_rx" in caps
                             val mirror = "screen_rx" in caps
                             val control = "screen_control_rx" in caps && android.os.Build.VERSION.SDK_INT >= 34
-                            if (audio || mirror || control) {
+                            if (audio) {
+                                FilledTonalButton(
+                                    onClick = { onCapture(CaptureMode.AUDIO, s.mac.id, false) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_orbit_audio), null,
+                                        Modifier.padding(end = 8.dp).size(20.dp))
+                                    Text("Send Audio to Mac", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            if (mirror || control) {
                                 HorizontalDivider(color = colors.outlineVariant.copy(alpha = .65f))
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (audio) MacAction("Send audio", R.drawable.ic_orbit_audio, Modifier.weight(1f)) {
-                                        onCapture(CaptureMode.AUDIO, s.mac.id, false)
-                                    }
                                     if (mirror) MacAction("Mirror", R.drawable.ic_orbit_display, Modifier.weight(1f)) {
                                         onCapture(CaptureMode.SCREEN, s.mac.id, false)
                                     }
@@ -240,8 +234,8 @@ fun HomeScreen(hub: Hub, transfers: Transfers, media: MediaStreams, desk: DeskCo
                         }
                     }
                 }
-                OrbitSection("Macs nearby")
-                OrbitCard {
+                if (pairingAvailable) OrbitCard {
+                    OrbitSection("Pair your Mac")
                     if (nearby.isEmpty()) Text("Open Orbit on your Mac and choose Pair a Device to make it discoverable.",
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                     for (p in nearby) {
@@ -286,9 +280,11 @@ fun HomeScreen(hub: Hub, transfers: Transfers, media: MediaStreams, desk: DeskCo
                     Modifier.padding(end = 7.dp).offset(x = .75.dp, y = (-.5).dp).size(19.dp))
                 Text("Send Files", fontWeight = FontWeight.SemiBold)
             }
-            FilledTonalButton(onClick = onScan, shape = inner, modifier = Modifier.heightIn(min = 48.dp)) {
-                Icon(painterResource(R.drawable.ic_orbit_scan), null, Modifier.padding(end = 6.dp).size(18.dp))
-                Text("Scan QR", fontWeight = FontWeight.SemiBold)
+            if (pairingAvailable) {
+                FilledTonalButton(onClick = onScan, shape = inner, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(painterResource(R.drawable.ic_orbit_scan), null, Modifier.padding(end = 6.dp).size(18.dp))
+                    Text("Scan QR", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
@@ -307,6 +303,25 @@ fun HomeScreen(hub: Hub, transfers: Transfers, media: MediaStreams, desk: DeskCo
         }
         is Dialog.Result -> AlertDialog(onDismissRequest = { dialog = null }, text = { Text(d.text) }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("OK") } })
         null -> {}
+    }
+}
+
+private fun macModelName(model: String?) = when (model) {
+    "Mac16,12" -> "MacBook Air · 13-inch · M4"
+    "Mac16,13" -> "MacBook Air · 15-inch · M4"
+    null -> "Mac"
+    else -> "Mac · $model"
+}
+
+@Composable
+private fun MacIllustration() {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(width = 90.dp, height = 62.dp)
+            .background(Brush.linearGradient(listOf(colors.primaryContainer, colors.surfaceVariant)), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(R.drawable.ic_orbit_macbook), null, Modifier.size(48.dp), colors.onPrimaryContainer)
     }
 }
 
